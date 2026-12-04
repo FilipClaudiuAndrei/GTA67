@@ -98,13 +98,25 @@ func (p *Profiler) Label(team string, maxStores int) string {
 		bids += r.bids
 		late += r.lateBids
 	}
-	switch {
-	case 2*early >= len(rs):
-		return "shark"
-	case float64(late) >= 0.7*float64(bids):
-		return "sniper"
+	earlyFrac := float64(early) / float64(len(rs))
+	lateFrac := 0.0
+	if bids > 0 {
+		lateFrac = float64(late) / float64(bids)
 	}
-	return "normal"
+	return classifyStats(earlyFrac, lateFrac)
+}
+
+// classifyStats maps aggregate early/late bid fractions to a style label.
+// Shared by Profiler.Label and MergeProfiles so live and merged labels stay consistent.
+func classifyStats(earlyFrac, lateFrac float64) string {
+	switch {
+	case earlyFrac >= 0.5:
+		return "shark"
+	case lateFrac >= 0.7:
+		return "sniper"
+	default:
+		return "normal"
+	}
 }
 
 // Stats summarises the team's recent rounds (for memory between games).

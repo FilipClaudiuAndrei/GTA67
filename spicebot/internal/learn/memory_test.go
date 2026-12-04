@@ -151,10 +151,10 @@ func TestMergeProfilesWeightsAndKeepsUnknownTeams(t *testing.T) {
 		t.Fatalf("expected 4 teams in merged map, got %d", len(merged))
 	}
 
-	// Team Alpha: weighted 2:1, label from cur ("sniper")
+	// Team Alpha: weighted 2:1 -> EarlyFrac = 0.60 >= 0.50 -> recomputed label is "shark"
 	alpha := merged["Team Alpha"]
-	if alpha.Label != "sniper" {
-		t.Errorf("Alpha label = %q, want sniper", alpha.Label)
+	if alpha.Label != "shark" {
+		t.Errorf("Alpha label = %q, want shark (from merged EarlyFrac=0.60)", alpha.Label)
 	}
 	if alpha.Games != 3 || alpha.StoresWon != 5 {
 		t.Errorf("Alpha Games=%d StoresWon=%d, want 3 and 5", alpha.Games, alpha.StoresWon)
@@ -181,5 +181,94 @@ func TestMergeProfilesWeightsAndKeepsUnknownTeams(t *testing.T) {
 	// Zero Cur Games keeps old label and stats when cur.Games == 0
 	if got := merged["Zero Cur Games"]; got != old["Zero Cur Games"] {
 		t.Errorf("Zero Cur Games = %+v, want %+v", got, old["Zero Cur Games"])
+	}
+}
+
+func TestMergeProfilesRecomputesUnknownLabel(t *testing.T) {
+	old := map[string]TeamProfile{
+		"SharkWithUnknownCur": {
+			Label:     "shark",
+			Games:     1,
+			MeanJump:  0.40,
+			EarlyFrac: 0.80,
+			LateFrac:  0.05,
+			StoresWon: 2,
+		},
+		"SniperMerged": {
+			Label:     "unknown",
+			Games:     1,
+			MeanJump:  0.20,
+			EarlyFrac: 0.10,
+			LateFrac:  0.80,
+			StoresWon: 2,
+		},
+		"NormalMerged": {
+			Label:     "unknown",
+			Games:     1,
+			MeanJump:  0.15,
+			EarlyFrac: 0.30,
+			LateFrac:  0.40,
+			StoresWon: 1,
+		},
+		"PassiveTeam": {
+			Label:     "passive",
+			Games:     1,
+			StoresWon: 0,
+		},
+	}
+	cur := map[string]TeamProfile{
+		// Team was unobserved in current game (spice.go emits Label="unknown", Games=1, zero stats)
+		"SharkWithUnknownCur": {
+			Label: "unknown",
+			Games: 1,
+		},
+		// Both games had sniper numbers even though labels were "unknown"
+		"SniperMerged": {
+			Label:     "unknown",
+			Games:     1,
+			MeanJump:  0.25,
+			EarlyFrac: 0.10,
+			LateFrac:  0.70,
+			StoresWon: 1,
+		},
+		// Moderate early & late fractions -> "normal", not "unknown"
+		"NormalMerged": {
+			Label:     "unknown",
+			Games:     1,
+			MeanJump:  0.10,
+			EarlyFrac: 0.20,
+			LateFrac:  0.30,
+			StoresWon: 1,
+		},
+		// Still passive
+		"PassiveTeam": {
+			Label:     "passive",
+			Games:     1,
+			StoresWon: 0,
+		},
+		// Brand-new team with stats but Label="unknown"
+		"OnlyCurShark": {
+			Label:     "unknown",
+			Games:     1,
+			MeanJump:  0.50,
+			EarlyFrac: 0.90,
+			LateFrac:  0.00,
+			StoresWon: 2,
+		},
+	}
+
+	merged := MergeProfiles(old, cur)
+
+	cases := map[string]string{
+		"SharkWithUnknownCur": "shark",
+		"SniperMerged":        "sniper",
+		"NormalMerged":        "normal",
+		"PassiveTeam":         "passive",
+		"OnlyCurShark":        "shark",
+	}
+	for team, want := range cases {
+		if got := merged[team].Label; got != want {
+			t.Errorf("merged[%q].Label = %q, want %q (profile=%+v)", team, got, want, merged[team])
+		}
 	}
 }

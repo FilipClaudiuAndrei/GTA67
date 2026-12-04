@@ -84,8 +84,25 @@ func LoadProfiles(path string) (map[string]TeamProfile, error) {
 	return profiles, nil
 }
 
-// MergeProfiles combines old and current team profiles weighted by Games.
-// Label comes from cur when cur.Games > 0; teams present only in old are kept.
+func hasObservedActivity(p TeamProfile) bool {
+	return p.MeanJump > 0 || p.EarlyFrac > 0 || p.LateFrac > 0 || p.PaidVsValue > 0 || p.StoresWon > 0
+}
+
+// ClassifyProfile derives a style label from a profile's aggregate statistics,
+// using the same thresholds as Profiler.Label.
+func ClassifyProfile(p TeamProfile) string {
+	if hasObservedActivity(p) {
+		return classifyStats(p.EarlyFrac, p.LateFrac)
+	}
+	if p.Label == "passive" {
+		return "passive"
+	}
+	return "unknown"
+}
+
+// MergeProfiles combines old and current team profiles weighted by Games and
+// recomputes Label from the merged statistics so merged profiles never stay
+// stuck at "unknown". Teams present only in old are kept.
 func MergeProfiles(old, cur map[string]TeamProfile) map[string]TeamProfile {
 	merged := make(map[string]TeamProfile, len(old)+len(cur))
 	for team, p := range old {
@@ -94,20 +111,32 @@ func MergeProfiles(old, cur map[string]TeamProfile) map[string]TeamProfile {
 	for team, c := range cur {
 		o, exists := merged[team]
 		if !exists {
+			if c.Games > 0 && (c.Label == "" || c.Label == "unknown") {
+				c.Label = ClassifyProfile(c)
+			}
 			merged[team] = c
 			continue
 		}
+		if c.Games <= 0 {
+			continue
+		}
+		// An unobserved team in cur (no bids/wins and unknown label) carries no
+		// new information — keep the existing profile intact instead of diluting it.
+		if !hasObservedActivity(c) && (c.Label == "" || c.Label == "unknown") {
+			continue
+		}
+
+		oldIsEmptyUnknown := !hasObservedActivity(o) && (o.Label == "" || o.Label == "unknown")
 		wOld := float64(maxInt(o.Games, 0))
+		if oldIsEmptyUnknown {
+			wOld = 0
+		}
 		wCur := float64(maxInt(c.Games, 0))
 		wTot := wOld + wCur
 
 		out := TeamProfile{
-			Label:     o.Label,
 			Games:     o.Games + c.Games,
 			StoresWon: o.StoresWon + c.StoresWon,
-		}
-		if c.Games > 0 {
-			out.Label = c.Label
 		}
 		if wTot > 0 {
 			out.MeanJump = (o.MeanJump*wOld + c.MeanJump*wCur) / wTot
@@ -119,6 +148,13 @@ func MergeProfiles(old, cur map[string]TeamProfile) map[string]TeamProfile {
 			out.EarlyFrac = o.EarlyFrac
 			out.LateFrac = o.LateFrac
 			out.PaidVsValue = o.PaidVsValue
+		}
+		if hasObservedActivity(out) {
+			out.Label = classifyStats(out.EarlyFrac, out.LateFrac)
+		} else if c.Label == "passive" || o.Label == "passive" {
+			out.Label = "passive"
+		} else {
+			out.Label = "unknown"
 		}
 		merged[team] = out
 	}
