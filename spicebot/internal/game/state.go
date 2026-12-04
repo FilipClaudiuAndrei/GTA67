@@ -38,6 +38,7 @@ type State struct {
 	// Optional hooks for the opponent profiler; called on the SSE goroutine.
 	OnBid    func(team string, round, amount, prevHigh, msLeft int64)
 	OnClosed func(round int64, winner string)
+	OnSeen   func(msLeft int64)
 }
 
 // New creates a State pre-populated with the static supplier list and team name.
@@ -83,6 +84,9 @@ func (s *State) Apply(ev client.Event) {
 			s.StoreZones[a.StoreName] = a.ZoneNames
 		}
 		s.OpenSeen[a.StoreName] = true
+		if s.OnSeen != nil && a.Status != "CLOSED" {
+			s.OnSeen(a.EndsAtEpochMs - time.Now().UnixMilli())
+		}
 		if old := s.ActiveAuctions[a.RoundId]; s.OnBid != nil && a.CurrentLeader != "" &&
 			(old == nil || a.CurrentHighBid > old.CurrentHighBid) {
 			prev := int64(0)

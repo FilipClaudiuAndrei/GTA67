@@ -81,3 +81,16 @@ func TestLabelKeepsStyleAfterTeamStopsBidding(t *testing.T) {
 		t.Errorf("got %q, want shark", got)
 	}
 }
+
+// Review finding 1: the round length came only from bids, so late bidders looked early.
+func TestSeenTeachesRoundLengthSoLateBiddersAreNotSharks(t *testing.T) {
+	p := NewProfiler(5)
+	for r := int64(1); r <= 5; r++ {
+		p.Seen(10_000) // round-open event, no leader
+		p.Bid("t", r, 150, 100, 4000)
+		p.Closed(r, "t2")
+	}
+	if got := p.Label("t", 2); got == "shark" {
+		t.Errorf("bids at 40%% of the round labelled shark")
+	}
+}

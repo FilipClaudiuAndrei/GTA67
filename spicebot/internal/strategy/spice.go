@@ -66,6 +66,9 @@ type SpiceStrategy struct {
 	est        *learn.DemandEstimator // learns the hidden demand constants live
 	prevInv    map[int64]int
 	prevDel1   map[int64]int
+	prevTick   map[int64]int64
+	priorD     float64 // demand constants we started with (flags)
+	priorK     float64
 	mem        map[string]learn.TeamProfile // profiles from earlier games
 	memSaved   bool
 }
@@ -83,12 +86,14 @@ func NewSpice(cfg SpiceConfig, c *client.Client, s *game.State, balance int64) *
 		slog.Info("memory: loaded", "teams", len(mem))
 	}
 	s.OnBid = prof.Bid
+	s.OnSeen = prof.Seen
 	s.OnClosed = func(round int64, winner string) {
 		prof.Closed(round, winner)
 		slog.Info("auction: closed", "round", round, "winner", winner, "winnerStyle", prof.Label(winner, 0))
 	}
 	return &SpiceStrategy{cfg: cfg, client: c, state: s, balance: balance, lastPrice: map[int64]int64{}, myBid: map[int64]int64{}, lastTick: -1, prof: prof, mult: map[int64]float64{}, prevRating: map[int64]float64{},
-		est: learn.NewDemandEstimator(8), prevInv: map[int64]int{}, prevDel1: map[int64]int{}, mem: mem}
+		est: learn.NewDemandEstimator(20), prevInv: map[int64]int{}, prevDel1: map[int64]int{}, prevTick: map[int64]int64{}, mem: mem,
+		priorD: cfg.DemandPerCust, priorK: cfg.ElasticityK}
 }
 
 // Start launches the auction loop. It needs sub-tick timing to bid late in each round.
@@ -461,9 +466,8 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 	}
 	s.saveMemory(snap)
 	if d, k, ok := s.est.Estimate(); ok {
-		// Guard rails against a bad fit, not map facts.
-		s.cfg.DemandPerCust = math.Max(0.3, math.Min(6, d))
-		s.cfg.ElasticityK = math.Max(1.2, math.Min(10, k))
+		s.cfg.DemandPerCust = adoptDemand(s.priorD, s.cfg.DemandPerCust, d, ok, s.cfg.P)
+		s.cfg.ElasticityK = adoptDemand(s.priorK, s.cfg.ElasticityK, k, ok, s.cfg.P)
 		if snap.Tick%20 == 0 {
 			slog.Info("demand: estimate", "d", d, "k", k)
 		}
@@ -527,21 +531,16 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 				del2 += c.QuantityPerTick
 			}
 		}
-		for _, p := range s.pending {
-			if p.store == st.StoreId {
-				del1 += p.qty // not in the snapshot yet; count it so we don't order twice
-				if p.dur >= 2 {
-					del2 += p.qty
+		pd1, pd2 := pendingDeliveries(s.pending, st.StoreId) // not in the snapshot yet; count so we don't order twice
+		del1, del2 = del1+pd1, del2+pd2
+		if pi, ok := s.prevInv[st.StoreId]; ok {
+			if lp := float64(s.lastPrice[st.StoreId]); lp > 0 && lp < e.R {
+				if sold, ok := soldLastTick(pi, s.prevDel1[st.StoreId], inv, s.prevTick[st.StoreId], t); ok {
+					s.est.Observe(lp, e.W, int(cust), sold, inv == 0)
 				}
 			}
 		}
-		if pi, ok := s.prevInv[st.StoreId]; ok {
-			if lp := float64(s.lastPrice[st.StoreId]); lp > 0 && lp < e.R {
-				sold := max(0, pi+s.prevDel1[st.StoreId]-inv) // shortcut: assumes last tick's expected delivery arrived
-				s.est.Observe(lp, e.W, int(cust), sold, inv == 0)
-			}
-		}
-		s.prevInv[st.StoreId], s.prevDel1[st.StoreId] = inv, del1
+		s.prevInv[st.StoreId], s.prevDel1[st.StoreId], s.prevTick[st.StoreId] = inv, del1, t
 		avail := inv + int(math.Min(float64(del1), float64(st.ShelfCapacity-inv)))
 
 		// ---- price (doc 2.2, 2.7, 2.10, 2.11)
@@ -603,17 +602,23 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 			qty := minInt(need, s.cfg.P.ChunkQty)
 			sp := cheapestFree(sups, ordered, qty)
 			full := sp == nil
+			chunkDur := dur
 			if full {
 				if s.cfg.P.QueueOverbid <= 0 {
 					break
 				}
 				sp = cheapest(sups) // every supplier is full: queue at the cheapest and outbid the queue
 				qty = minInt(qty, sp.CapacityPerTick)
+				qd, ok := queueChunk(true, queuedAt[sp.Id], dur)
+				if !ok {
+					break
+				}
+				chunkDur = qd
 			} else {
 				qty = minInt(qty, sp.CapacityPerTick-sp.UsedCapacity-ordered[sp.Id])
 			}
 			price := offerPrice(sp.PricePerUnit, full, queuedAt[sp.Id], s.cfg.P)
-			d := dur
+			d := chunkDur
 			budget := cash * s.cfg.P.CashForStock
 			if cost := float64(price) * float64(qty) * float64(d); cost > budget {
 				d = int(budget / (float64(price) * float64(qty)))
@@ -635,6 +640,9 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 			}
 			slog.Info("contracts: submitted", "store", st.StoreName, "supplier", sp.Name, "qty", qty, "dur", d, "price", price, "queued", full)
 			ordered[sp.Id] += qty
+			if full {
+				queuedAt[sp.Id] = true // one deliberately queued contract per supplier
+			}
 			s.pending = append(s.pending, sub{store: st.StoreId, qty: qty, dur: d, tick: t})
 			cash -= float64(price) * float64(qty) * float64(d)
 			need -= qty
@@ -824,8 +832,11 @@ func priceMult(m, prevRating, rating float64, inStock, shared bool, p params.Par
 	if !shared {
 		return 1
 	}
-	if !inStock || rating == prevRating { // stockout explains a drop; equal = clamped or no data
-		return m
+	if !inStock {
+		return m // a stockout explains a drop
+	}
+	if rating == prevRating { // clamped at max (or no price signal): drift back towards 1
+		return math.Min(1, m*(1+p.PriceStep/2))
 	}
 	if rating < prevRating {
 		m *= 1 - p.PriceStep
@@ -855,4 +866,44 @@ func (s *SpiceStrategy) saveMemory(snap game.Snapshot) {
 		return
 	}
 	slog.Info("memory: saved", "teams", len(cur), "path", s.cfg.MemoryPath)
+}
+
+// pendingDeliveries: submitted contracts start QUEUED and first deliver at t+2,
+// so they count towards del2 only.
+func pendingDeliveries(pend []sub, store int64) (del1, del2 int) {
+	for _, p := range pend {
+		if p.store == store && p.dur >= 2 {
+			del2 += p.qty
+		}
+	}
+	return 0, del2
+}
+
+// soldLastTick infers last tick's sales; only valid across consecutive ticks.
+func soldLastTick(prevInv, prevDel1, inv int, prevTick, tick int64) (int, bool) {
+	if tick != prevTick+1 {
+		return 0, false
+	}
+	return max(0, prevInv+prevDel1-inv), true // shortcut: assumes last tick's expected delivery arrived
+}
+
+// adoptDemand moves a demand constant towards a live estimate, gradually, and only
+// when learning is on and the estimate is within 2x of the starting value.
+func adoptDemand(prior, cur, est float64, ok bool, p params.Params) float64 {
+	if !ok || !p.LearnDemand || est < prior/2 || est > prior*2 {
+		return cur
+	}
+	return cur + p.LearnRate*(est-cur)
+}
+
+// queueChunk: when every supplier is full we may queue one short contract per
+// supplier (a stuck one is cancelled after 2 ticks at a penalty, so keep it small).
+func queueChunk(full, queuedAlready bool, dur int) (int, bool) {
+	if !full {
+		return dur, true
+	}
+	if queuedAlready {
+		return 0, false
+	}
+	return min(dur, 3), true
 }

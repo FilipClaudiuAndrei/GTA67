@@ -51,6 +51,8 @@ type Params struct {
 	PriceStep       float64 // shared zones: lower/raise our price by this fraction when our rating falls/rises
 	MinPriceMult    float64 // never price below this fraction of the profit price...
 	MinMargin       float64 // ...nor below effective unit cost × (1 + MinMargin)
+	LearnDemand     bool    // adopt live estimates of the hidden demand constants
+	LearnRate       float64 // how fast an estimate replaces the current value (0..1)
 }
 
 // Default returns the original spicebot constants.
@@ -63,7 +65,7 @@ func Default() Params {
 		BEarly: 0.4, BLateFrac: 0.5, BSolo: 1.3, CMin: 0.4, CMax: 1.3,
 		Undercut: 0.05, TargetBuffer: 0.5, TargetSmoothing: 3, MinOrderFrac: 0.05,
 		CashForStock: 0.6, InitDuration: 5, EndgameTicks: 3, ChunkQty: 50, CancelAndRoll: true,
-		PriceStep: 0.03, MinPriceMult: 0.3, MinMargin: 0.05,
+		PriceStep: 0.03, MinPriceMult: 0.3, MinMargin: 0.05, LearnDemand: true, LearnRate: 0.2,
 	}
 }
 

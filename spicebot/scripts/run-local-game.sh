@@ -3,7 +3,7 @@
 #
 # Usage (from the spicebot folder, in WSL):
 #   scripts/run-local-game.sh [seat strategies...]
-#   seat = A|B|C|naive, a sparring persona (shark|sniper|hoarder|warrior), or a params file (*.json)
+#   seat = A|B|C|naive|old (OLD_BIN), a sparring persona (shark|sniper|hoarder|warrior), or a params file (*.json)
 #   e.g. scripts/run-local-game.sh A B C naive naive naive naive naive
 #
 # Settings come from environment variables, so short games are easy:
@@ -60,6 +60,8 @@ for i in "${!SEATS[@]}"; do
   elif [[ "$st" =~ ^(shark|sniper|hoarder|warrior)$ ]]; then
     # shellcheck disable=SC2086
     bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --persona "$st" --playing-ticks "$TICKS" $EXTRA_ARGS > "$log" 2>&1 &
+  elif [ "$st" = old ]; then
+    "${OLD_BIN:?set OLD_BIN to an older spicebot binary}" --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --playing-ticks "$TICKS" > "$log" 2>&1 &
   elif [[ "$st" == *.json ]]; then
     # shellcheck disable=SC2086
     bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --params "$st" --playing-ticks "$TICKS" $EXTRA_ARGS > "$log" 2>&1 &

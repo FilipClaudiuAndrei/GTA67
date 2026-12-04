@@ -135,3 +135,13 @@ func (p *Profiler) recent(team string) []*roundBids {
 	rs := p.byTeam[team]
 	return rs[max(0, len(rs)-p.window):]
 }
+
+// Seen records the time left on any auction event (round-open events have no
+// leader), so the round length is known before anyone bids.
+func (p *Profiler) Seen(msLeft int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if msLeft > p.roundMs {
+		p.roundMs = msLeft
+	}
+}
