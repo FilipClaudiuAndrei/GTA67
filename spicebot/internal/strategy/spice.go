@@ -365,11 +365,19 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 	T := s.gameLength(0)
 	D := int(math.Max(2, math.Floor(float64(T)*s.cfg.DurationFraction)))
 	e := s.computeEcon(snap.Suppliers, D, T)
-	units := func(c float64) float64 { return c * e.unitsPC }
-	wc := func(c float64) float64 {
-		return units(c) * e.cMin * float64(s.cfg.P.InitDuration) * s.cfg.P.ReserveSafety
+	units := func(c float64, shelf int) float64 {
+		u := c * e.unitsPC
+		if shelf > 0 && u > float64(shelf) {
+			u = float64(shelf)
+		}
+		return u
 	}
-	reserve := wc(cust) + float64(slotsLeft-1)*wc(avgCust)
+	uStore := units(cust, a.ShelfCapacity)
+	uAvg := units(avgCust, 0)
+	wc := func(u float64) float64 {
+		return u * e.cMin * float64(s.cfg.P.InitDuration) * s.cfg.P.ReserveSafety
+	}
+	reserve := wc(uStore) + float64(slotsLeft-1)*wc(uAvg)
 	budget := float64(bal) - reserve
 	if panicDNQ && bal > 0 {
 		// Never let working-capital reserve force a 0 bid when we have no store yet
@@ -384,6 +392,9 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 	}
 	perSlot := budget / float64(slotsLeft)
 	rel := cust / avgCust
+	if uAvg > 0 {
+		rel = uStore / uAvg
+	}
 
 	var q float64
 	switch s.cfg.Style {
@@ -433,7 +444,7 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 	if panicDNQ && float64(set.MinBid) <= budget {
 		bid = math.Max(bid, float64(set.MinBid))
 	}
-	value := units(cust) * (e.pStar - e.cEff) * float64(T-2)
+	value := uStore * (e.pStar - e.cEff) * math.Max(0, float64(T-2))
 	bid = math.Min(bid, s.cfg.P.ValueCap*value)
 	out := int64(bid)
 	if set.MaxBid > 0 && out > set.MaxBid {

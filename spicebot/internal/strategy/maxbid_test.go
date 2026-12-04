@@ -99,3 +99,84 @@ func TestMaxBidDNQTrapSurvivalBudget(t *testing.T) {
 		t.Errorf("non-panic with reserve >= balance: got %d, want 0", early)
 	}
 }
+
+// Fix 2: Shelf capacity must cap per-tick units and store value so a tiny-shelf
+// store in a big zone is valued strictly below a big-shelf store in the same zone.
+func TestMaxBidShelfCapacityCap(t *testing.T) {
+	sups := []client.Supplier{
+		{Id: 1, Name: "Base Spice", PricePerUnit: 22, CapacityPerTick: 2000},
+	}
+	world := &client.WorldState{
+		Phase: "AUCTION",
+		AuctionSettings: client.AuctionSettings{
+			StartingBalance:  100_000,
+			MaxStoresPerTeam: 2,
+			MinBid:           1,
+			MaxBid:           100_000,
+		},
+		TeamDisplayNames: map[string]string{
+			"Team Alpha": "Team Alpha",
+			"Team Beta":  "Team Beta",
+			"Team Gamma": "Team Gamma",
+			"Team Delta": "Team Delta",
+		},
+		Stores: []client.WorldStore{
+			{Id: 1, Name: "Tiny"},
+			{Id: 2, Name: "Big"},
+			{Id: 3, Name: "Other1"},
+			{Id: 4, Name: "Other2"},
+			{Id: 5, Name: "Other3"},
+			{Id: 6, Name: "Other4"},
+			{Id: 7, Name: "Other5"},
+			{Id: 8, Name: "Other6"},
+		},
+		Zones: []client.WorldZone{
+			{Id: 1, Name: "BigZone", Population: 1000},
+			{Id: 2, Name: "SmallZone", Population: 200},
+		},
+	}
+
+	s := newTestSpice("C", 100_000, world, sups)
+	snap := game.Snapshot{
+		TeamName:  "Team Alpha",
+		Balance:   100_000,
+		Suppliers: sups,
+		StoreZones: map[string][]string{
+			"Tiny": {"BigZone"},
+			"Big":  {"BigZone"},
+		},
+		RoundWinners: map[string]string{},
+	}
+	tinyEv := &client.AuctionEvent{
+		RoundId:       1,
+		StoreName:     "Tiny",
+		ShelfCapacity: 20,
+		Status:        "OPEN",
+		ZoneNames:     []string{"BigZone"},
+	}
+	bigEv := &client.AuctionEvent{
+		RoundId:       2,
+		StoreName:     "Big",
+		ShelfCapacity: 600,
+		Status:        "OPEN",
+		ZoneNames:     []string{"BigZone"},
+	}
+
+	tinyBid := s.maxBid(snap, tinyEv)
+	bigBid := s.maxBid(snap, bigEv)
+
+	if tinyBid >= bigBid {
+		t.Fatalf("tiny-shelf store bid (%d) should be strictly less than big-shelf store bid (%d) in same zone", tinyBid, bigBid)
+	}
+	if tinyBid <= 0 || bigBid <= 0 {
+		t.Fatalf("expected positive bids, got tiny=%d big=%d", tinyBid, bigBid)
+	}
+
+	// Verify tinyBid respects ValueCap using ShelfCapacity as the per-tick sales ceiling.
+	D := int(float64(s.cfg.PlayingTicks) * s.cfg.DurationFraction)
+	e := s.computeEcon(sups, D, s.cfg.PlayingTicks)
+	maxTinyVal := int64(s.cfg.P.ValueCap * float64(tinyEv.ShelfCapacity) * (e.pStar - e.cEff) * float64(s.cfg.PlayingTicks-2))
+	if tinyBid > maxTinyVal {
+		t.Errorf("tinyBid=%d exceeds shelf-capped ValueCap*value=%d", tinyBid, maxTinyVal)
+	}
+}
