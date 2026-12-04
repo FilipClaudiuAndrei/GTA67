@@ -18,6 +18,16 @@ python3 tools/tournament.py \
   --lineup spicebot:C,spicebot:persona=shark,spicebot:persona=sniper,spicebot:persona=hoarder,spicebot:persona=warrior,playbot,playbot,playbot
 ```
 
+### Custom map upload (`--map-file`)
+```bash
+python3 tools/tournament.py \
+  --server-jar game-server/target/retail-sim-0.0.1-SNAPSHOT.jar \
+  --map-file tools/maps/highprice-scarce.zip \
+  --games 1 --playing-ticks 60 --tick-ms 500 --auction-round-seconds 2 \
+  --lineup spicebot:C,spicebot:persona=shark,spicebot:persona=sniper,spicebot:persona=hoarder,spicebot:persona=warrior,playbot,playbot,playbot
+```
+Three diverse test maps live in `tools/maps/` (`highprice-scarce.zip`, `cheap-sprawl.zip`, `tight-choke.zip`; regenerate via `python3 tools/maps/build_maps.py`).
+
 ### Supported lineup tokens
 - `playbot` / `playbot-fixed`: sparring reference bot (`playbot-fixed/`)
 - `spicebot:A` / `spicebot:B` / `spicebot:C`: default `spicebot` strategy

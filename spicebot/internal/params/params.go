@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"math"
 	"os"
 )
 
@@ -70,6 +72,7 @@ func Default() Params {
 }
 
 // Load starts from Default and overlays the JSON file; unknown keys are an error.
+// Out-of-range values are clamped to sane bounds with a warning log.
 func Load(path string) (Params, error) {
 	p := Default()
 	b, err := os.ReadFile(path)
@@ -81,7 +84,102 @@ func Load(path string) (Params, error) {
 	if err := dec.Decode(&p); err != nil {
 		return Default(), fmt.Errorf("params %s: %w", path, err)
 	}
+	clampLoadedParams(path, &p)
 	return p, nil
+}
+
+func clampLoadedParams(path string, p *Params) {
+	def := Default()
+	clampF := func(name string, v *float64, lo, hi, fallback float64) {
+		orig := *v
+		if math.IsNaN(orig) || math.IsInf(orig, 0) {
+			*v = fallback
+			slog.Warn("params: clamped non-finite value", "file", path, "field", name, "got", orig, "clamped", *v)
+			return
+		}
+		if orig < lo {
+			*v = lo
+			slog.Warn("params: clamped out-of-range value", "file", path, "field", name, "got", orig, "clamped", *v)
+		} else if orig > hi {
+			*v = hi
+			slog.Warn("params: clamped out-of-range value", "file", path, "field", name, "got", orig, "clamped", *v)
+		}
+	}
+	clampI := func(name string, v *int, lo, hi int) {
+		orig := *v
+		if orig < lo {
+			*v = lo
+			slog.Warn("params: clamped out-of-range value", "file", path, "field", name, "got", orig, "clamped", *v)
+		} else if orig > hi {
+			*v = hi
+			slog.Warn("params: clamped out-of-range value", "file", path, "field", name, "got", orig, "clamped", *v)
+		}
+	}
+	clampI64 := func(name string, v *int64, lo, hi int64) {
+		orig := *v
+		if orig < lo {
+			*v = lo
+			slog.Warn("params: clamped out-of-range value", "file", path, "field", name, "got", orig, "clamped", *v)
+		} else if orig > hi {
+			*v = hi
+			slog.Warn("params: clamped out-of-range value", "file", path, "field", name, "got", orig, "clamped", *v)
+		}
+	}
+
+	// Auction bidding
+	clampF("BidStep", &p.BidStep, 0.01, 1.0, def.BidStep)
+	clampF("LastShotJump", &p.LastShotJump, 0.0, 2.0, def.LastShotJump)
+	clampI64("LastShotMarginMs", &p.LastShotMarginMs, 0, 5000)
+	clampF("SnipeFrac", &p.SnipeFrac, 0.0, 1.0, def.SnipeFrac)
+	clampF("BudgetCap", &p.BudgetCap, 0.05, 1.0, def.BudgetCap)
+	clampF("ValueCap", &p.ValueCap, 0.05, 2.0, def.ValueCap)
+	clampF("ReserveSafety", &p.ReserveSafety, 0.5, 5.0, def.ReserveSafety)
+	clampF("EarlyPessimismFrac", &p.EarlyPessimismFrac, 0.0, 1.0, def.EarlyPessimismFrac)
+	clampF("BidAggression", &p.BidAggression, 0.1, 3.0, def.BidAggression)
+	clampF("SharkAvoid", &p.SharkAvoid, 0.1, 1.5, def.SharkAvoid)
+	clampF("Picky", &p.Picky, 0.1, 1.5, def.Picky)
+	clampI("ProfileWindow", &p.ProfileWindow, 1, 50)
+
+	// Style multipliers
+	clampF("AHighRel", &p.AHighRel, 0.5, 3.0, def.AHighRel)
+	clampF("AMidRel", &p.AMidRel, 0.2, 2.5, def.AMidRel)
+	if p.AMidRel > p.AHighRel {
+		orig := p.AMidRel
+		p.AMidRel = p.AHighRel
+		slog.Warn("params: clamped AMidRel to AHighRel", "file", path, "got", orig, "clamped", p.AMidRel)
+	}
+	clampF("AHigh", &p.AHigh, 0.2, 3.0, def.AHigh)
+	clampF("AMid", &p.AMid, 0.1, 2.5, def.AMid)
+	clampF("ALow", &p.ALow, 0.05, 2.0, def.ALow)
+	clampF("BEarly", &p.BEarly, 0.05, 2.0, def.BEarly)
+	clampF("BLateFrac", &p.BLateFrac, 0.0, 1.0, def.BLateFrac)
+	clampF("BSolo", &p.BSolo, 0.5, 3.0, def.BSolo)
+	clampF("CMin", &p.CMin, 0.1, 2.0, def.CMin)
+	clampF("CMax", &p.CMax, 0.2, 3.0, def.CMax)
+	if p.CMin > p.CMax {
+		orig := p.CMin
+		p.CMin = p.CMax
+		slog.Warn("params: clamped CMin to CMax", "file", path, "got", orig, "clamped", p.CMin)
+	}
+
+	// Trading
+	clampF("Undercut", &p.Undercut, 0.0, 0.5, def.Undercut)
+	clampF("TargetBuffer", &p.TargetBuffer, 0.0, 5.0, def.TargetBuffer)
+	clampF("TargetSmoothing", &p.TargetSmoothing, 1.0, 20.0, def.TargetSmoothing)
+	clampF("MinOrderFrac", &p.MinOrderFrac, 0.0, 0.5, def.MinOrderFrac)
+	clampF("CashForStock", &p.CashForStock, 0.05, 1.0, def.CashForStock)
+	clampI("InitDuration", &p.InitDuration, 2, 50)
+	clampI64("EndgameTicks", &p.EndgameTicks, 0, 50)
+	clampI("ChunkQty", &p.ChunkQty, 1, 2000)
+	clampF("QueueOverbid", &p.QueueOverbid, 0.0, 0.5, def.QueueOverbid)
+	if p.PriceAtCost {
+		p.PriceAtCost = false
+		slog.Warn("params: clamped PriceAtCost to false (reserved for --persona warrior)", "file", path)
+	}
+	clampF("PriceStep", &p.PriceStep, 0.0, 0.25, def.PriceStep)
+	clampF("MinPriceMult", &p.MinPriceMult, 0.10, 1.0, def.MinPriceMult)
+	clampF("MinMargin", &p.MinMargin, 0.01, 2.0, def.MinMargin)
+	clampF("LearnRate", &p.LearnRate, 0.0, 1.0, def.LearnRate)
 }
 
 // Hash is a short fingerprint for logs and result tables.
