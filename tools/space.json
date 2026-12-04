@@ -1,0 +1,62 @@
+{
+  "BidStep": {
+    "min": 0.02,
+    "max": 0.30,
+    "default": 0.10,
+    "type": "float"
+  },
+  "LastShotJump": {
+    "min": 0.05,
+    "max": 0.70,
+    "default": 0.30,
+    "type": "float"
+  },
+  "SnipeFrac": {
+    "min": 0.10,
+    "max": 0.90,
+    "default": 0.50,
+    "type": "float"
+  },
+  "BudgetCap": {
+    "min": 0.30,
+    "max": 0.95,
+    "default": 0.70,
+    "type": "float"
+  },
+  "ValueCap": {
+    "min": 0.20,
+    "max": 1.00,
+    "default": 0.50,
+    "type": "float"
+  },
+  "BidAggression": {
+    "min": 0.40,
+    "max": 2.00,
+    "default": 1.00,
+    "type": "float"
+  },
+  "Undercut": {
+    "min": 0.00,
+    "max": 0.15,
+    "default": 0.05,
+    "type": "float"
+  },
+  "TargetBuffer": {
+    "min": 0.10,
+    "max": 1.50,
+    "default": 0.50,
+    "type": "float"
+  },
+  "CashForStock": {
+    "min": 0.25,
+    "max": 0.90,
+    "default": 0.60,
+    "type": "float"
+  },
+  "QueueOverbid": {
+    "min": 0.00,
+    "max": 0.15,
+    "default": 0.00,
+    "type": "float"
+  }
+}

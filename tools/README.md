@@ -1,30 +1,64 @@
-# Spice Rush Local Tournament Harness
+# Spice Rush Local Tournament & Tuning Tools
 
-Run inside WSL from the repository root (`GTA67/`).
+Python 3 standard library only. Run inside WSL from the repository root (`GTA67/`).
 
-## Quick Examples
+## 1. Parallel Tournament Runner (`tools/tournament.py`)
 
-### 1. Sparring test with 8 copies of `playbot-fixed` (500 ticks, 500 ms/tick)
+### Build the server JAR once (recommended for `--servers N` & cloud runs)
 ```bash
-python3 tools/tournament.py --games 2 --playing-ticks 500 --tick-ms 500
+cd game-server && mvn -q package -DskipTests && cd ..
 ```
 
-### 2. Evaluate `spicebot` strategies `A`, `B`, `C` (5 games each, 1 vs 7 `playbot-fixed`, rotating seats)
-```bash
-python3 tools/tournament.py --strategies A,B,C --games 5 --playing-ticks 500 --tick-ms 500
-```
-
-### 3. Head-to-head mixed table (all 3 strategies in the same game, rotating all 8 seats)
+### Run 4 games in parallel across 4 local servers (ports 8080..8083)
 ```bash
 python3 tools/tournament.py \
-  --lineup spicebot:A,spicebot:B,spicebot:C,playbot,playbot,playbot,playbot,playbot \
-  --games 8 --playing-ticks 500 --tick-ms 500
+  --servers 4 \
+  --server-jar game-server/target/retail-sim-0.0.1-SNAPSHOT.jar \
+  --games 4 --playing-ticks 60 --tick-ms 500 --auction-round-seconds 2 \
+  --lineup spicebot:C,spicebot:persona=shark,spicebot:persona=sniper,spicebot:persona=hoarder,spicebot:persona=warrior,playbot,playbot,playbot
 ```
 
-## Outputs
-Each run writes to `tools/results/<run_id>/`:
-- `scores.csv`: per-game final scores, rank, balance, revenue, inventory value, contract refund value, owned stores, and classification for all 8 teams.
+### Supported lineup tokens
+- `playbot` / `playbot-fixed`: sparring reference bot (`playbot-fixed/`)
+- `spicebot:A` / `spicebot:B` / `spicebot:C`: default `spicebot` strategy
+- `spicebot:persona=<name>`: `spicebot` with `--persona <name>` (`shark`, `sniper`, `hoarder`, `warrior`, `value`, `blocker`, `passive`, `gouger`, `lean`, `follower`, `dumper`)
+- `spicebot:params=<path.json>`: `spicebot` with `--params <path.json>`
+
+### Outputs (`tools/results/<run_id>/`)
+- `scores.csv`: per-game final scores, rank, `persona`, `params_hash`, balance, revenue, inventory value, contract refund value, owned stores, and classification.
 - `ticks.csv`: per-tick team score, balance, revenue, owned stores, average rating, average price, and total inventory.
-- `stores_ticks.csv`: per-tick per-owned-store rating, price, inventory, shelf capacity, and total revenue (disable with `--skip-store-detail`).
-- `summary.txt`: aggregated mean, std, min, max, mean rank, wins, DNQ count, and mean stores by matchup/bot.
-- `bot_logs/`: per-bot stdout/stderr logs for debugging.
+- `stores_ticks.csv`: per-tick per-owned-store details (skip with `--skip-store-detail`).
+- `summary.txt` and `bot_logs/`.
+
+## 2. Overnight Resumable Tuner & League (`tools/tune.py`)
+
+### Overnight cloud run (10 PM → 2 AM random search, 2 AM → 6 AM league, final top-3 at 500 ticks / 10s auction)
+```bash
+python3 tools/tune.py \
+  --space tools/space.json \
+  --run-id overnight-20261204 \
+  --servers 4 \
+  --server-jar game-server/target/retail-sim-0.0.1-SNAPSHOT.jar \
+  --ticks 200 --auction-sec 5 \
+  --league-at 02:00 --until 06:00 \
+  --final-ticks 500 --final-auction-sec 10 --final-games 3
+```
+
+To resume after any interruption, re-run with the **exact same `--run-id`**; completed games in `results.jsonl` are skipped and league state is reconstructed automatically.
+
+### Fast dry run (Phase 1 + Phase 2 + Final check)
+```bash
+python3 tools/tune.py \
+  --space tools/space.json \
+  --run-id dryrun \
+  --servers 4 \
+  --server-jar game-server/target/retail-sim-0.0.1-SNAPSHOT.jar \
+  --ticks 60 --auction-sec 2 \
+  --phase1-games 8 --budget-games 10 \
+  --final-ticks 60 --final-auction-sec 2 --final-games 1
+```
+
+### Unit tests
+```bash
+python3 -m unittest -v tools/test_tools.py
+```

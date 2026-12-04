@@ -1,25 +1,31 @@
 #!/usr/bin/env python3
 """Local tournament harness for The Spice Rush.
 
-Starts (or reuses) the local game-server, builds Go bots (playbot-fixed and
-spicebot) once into a temp directory, rotates seats across N games, logs
-per-game scores and per-tick telemetry to CSV via the Spectator SSE + REST API,
-and prints a summary table.
+Starts (or reuses) 1..N local game-server instances, builds Go bots
+(playbot-fixed and spicebot) once into /tmp, rotates seats across N games,
+spreads games across parallel servers, logs per-game scores (including persona
+and params_hash) plus per-tick telemetry to CSV via Spectator SSE + REST, and
+prints a summary table.
 
-Run inside WSL (where Java 25, Maven, Go 1.22+, and Python 3 are installed):
+Run inside WSL (Python 3 stdlib only, zero pip dependencies):
     python3 tools/tournament.py --games 2 --playing-ticks 500 --tick-ms 500
-    python3 tools/tournament.py --strategies A,B,C --games 5 --playing-ticks 500 --tick-ms 500
+    python3 tools/tournament.py --servers 4 --games 4 --playing-ticks 60 \
+      --lineup spicebot:C,spicebot:persona=shark,spicebot:persona=sniper,spicebot:persona=hoarder,spicebot:persona=warrior,playbot,playbot,playbot
 """
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import csv
 import datetime as dt
+import hashlib
 import http.client
 import json
 import math
 import os
+import queue
+import re
 import shlex
 import signal
 import statistics
@@ -30,7 +36,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -47,12 +53,25 @@ README_TEAMS: list[tuple[str, str]] = [
 ]
 SPECTATOR_KEY = "spectator00000000000000000000000"
 
+_PARAMS_HASH_RE = re.compile(r"msg=\"?params\"?.*\bhash=([0-9a-fA-F]{6,64})")
+_LEGACY_FALLBACK_WARNED = False
+_LEGACY_WARN_LOCK = threading.Lock()
+
 
 @dataclass(frozen=True)
 class BotSpec:
     bot_type: str  # "playbot" or "spicebot"
     strategy: str  # "" for playbot, "A"/"B"/"C" for spicebot
-    label: str  # human-readable label e.g. "playbot-fixed" or "spicebot:A"
+    label: str  # human-readable label e.g. "playbot-fixed", "spicebot:C", "spicebot:persona=shark"
+    persona: str = ""  # e.g. "shark", "sniper", "hoarder", "warrior"
+    params_path: str = ""  # path to Params JSON file
+    candidate_id: str = ""  # optional tag used by tools/tune.py
+
+
+@dataclass(frozen=True)
+class SpicebotCapabilities:
+    has_persona: bool = False
+    has_params: bool = False
 
 
 @dataclass
@@ -166,7 +185,7 @@ class SpectatorTickLogger:
         game_id: int,
         matchup_label: str,
         assignments_by_name: dict[str, SeatAssignment],
-        ticks_writer: csv.writer,
+        ticks_writer: csv.writer | None,
         stores_writer: csv.writer | None,
         csv_lock: threading.Lock,
         collect_store_detail: bool,
@@ -194,7 +213,7 @@ class SpectatorTickLogger:
         self._rest = KeepAliveSpectatorClient(api.host, api.port, SPECTATOR_KEY)
 
     def start(self) -> None:
-        self._thread = threading.Thread(target=self._run, daemon=True, name="spectator-sse")
+        self._thread = threading.Thread(target=self._run, daemon=True, name=f"spectator-sse-{self.api.port}")
         self._thread.start()
         self.connected_event.wait(timeout=5.0)
 
@@ -274,7 +293,8 @@ class SpectatorTickLogger:
                 self.final_leaderboard[entry["teamName"]] = entry
 
         if tick > self.last_logged_tick and phase in ("PLAYING", "FINISHED"):
-            self._log_tick(tick, phase, leaderboard)
+            if self.ticks_writer is not None:
+                self._log_tick(tick, phase, leaderboard)
             self.last_logged_tick = tick
             self.ticks_logged += 1
 
@@ -282,7 +302,6 @@ class SpectatorTickLogger:
             self.finished_event.set()
 
     def _log_tick(self, tick: int, phase: str, leaderboard: list[dict[str, Any]]) -> None:
-        # Fetch full store state once per tick via Spectator key (sees prices, ratings, financials)
         state = self._rest.get_json("/game/state") or {}
         stores = state.get("stores") or []
 
@@ -344,9 +363,7 @@ class SpectatorTickLogger:
             if seat is None:
                 continue
             owned = team_stores.get(team_name, [])
-            avg_rating = (
-                f"{sum(s['rating'] for s in owned) / len(owned):.6f}" if owned else ""
-            )
+            avg_rating = f"{sum(s['rating'] for s in owned) / len(owned):.6f}" if owned else ""
             priced = [s["price"] for s in owned if s["price"] is not None]
             avg_price = f"{sum(priced) / len(priced):.2f}" if priced else ""
             invs = [s["inv"] for s in owned if s["inv"] is not None]
@@ -375,9 +392,21 @@ class SpectatorTickLogger:
             )
 
         with self.csv_lock:
+            assert self.ticks_writer is not None
             self.ticks_writer.writerows(tick_rows)
             if self.stores_writer is not None and store_rows:
                 self.stores_writer.writerows(store_rows)
+
+
+def build_server_urls(base_url: str, count: int) -> list[str]:
+    """Generate N consecutive local server URLs starting at base_url's port."""
+    if count < 1:
+        raise ValueError(f"--servers must be >= 1, got {count}")
+    parsed = urllib.parse.urlparse(base_url.rstrip("/"))
+    scheme = parsed.scheme or "http"
+    host = parsed.hostname or "localhost"
+    base_port = parsed.port or (443 if scheme == "https" else 8080)
+    return [f"{scheme}://{host}:{base_port + i}" for i in range(count)]
 
 
 def find_go_main_pkg(bot_dir: Path) -> str:
@@ -418,29 +447,62 @@ def build_go_bot(bot_dir: Path, out_bin: Path) -> Path:
     return out_bin
 
 
-def start_local_server(repo_root: Path, api: ApiClient, log_path: Path) -> subprocess.Popen[Any]:
+def detect_spicebot_flags(spicebot_bin: Path | None) -> SpicebotCapabilities:
+    """Inspect `spicebot -h` once to check whether --persona and --params are supported."""
+    if spicebot_bin is None or not spicebot_bin.is_file():
+        return SpicebotCapabilities()
+    res = subprocess.run([str(spicebot_bin), "-h"], capture_output=True, text=True)
+    help_text = (res.stdout or "") + "\n" + (res.stderr or "")
+    has_persona = bool(re.search(r"(^|\s)-{1,2}persona\b", help_text))
+    has_params = bool(re.search(r"(^|\s)-{1,2}params\b", help_text))
+    return SpicebotCapabilities(has_persona=has_persona, has_params=has_params)
+
+
+def start_local_server(
+    repo_root: Path,
+    api: ApiClient,
+    log_path: Path,
+    *,
+    server_jar: Path | None = None,
+) -> tuple[subprocess.Popen[Any], Any]:
+    """Launch one local game-server on api.port without waiting for /health yet."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_file = open(log_path, "w", encoding="utf-8")
-    print(f"[server] Starting local game-server (logs: {log_path})...", flush=True)
+    port = api.port
+    env = os.environ.copy()
+    # Set BOTH server.port and management.server.port (application.yml hardcodes management.server.port: 8080)
+    env["SERVER_PORT"] = str(port)
+    env["MANAGEMENT_SERVER_PORT"] = str(port)
+
+    if server_jar is not None:
+        cmd = [
+            "java",
+            "-jar",
+            str(server_jar),
+            "--spring.profiles.active=local",
+            f"--server.port={port}",
+            f"--management.server.port={port}",
+        ]
+        cwd = str(repo_root)
+    else:
+        cmd = [
+            "mvn",
+            "spring-boot:run",
+            "-Dspring-boot.run.profiles=local",
+            f"-Dspring-boot.run.arguments=--server.port={port} --management.server.port={port}",
+        ]
+        cwd = str(repo_root / "game-server")
+
+    print(f"[server:{port}] Starting local game-server ({'jar' if server_jar else 'mvn'}, logs: {log_path})...", flush=True)
     proc = subprocess.Popen(
-        ["mvn", "spring-boot:run", "-Dspring-boot.run.profiles=local"],
-        cwd=str(repo_root / "game-server"),
+        cmd,
+        cwd=cwd,
+        env=env,
         stdout=log_file,
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
-    deadline = time.time() + 120.0
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            log_file.close()
-            tail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
-            raise RuntimeError(f"game-server exited early (code {proc.returncode}):\n{tail}")
-        if api.is_healthy():
-            print("[server] Local game-server is healthy.", flush=True)
-            return proc
-        time.sleep(1.0)
-    stop_process_group(proc)
-    raise TimeoutError("Timed out waiting for local game-server /health")
+    return proc, log_file
 
 
 def stop_process_group(proc: subprocess.Popen[Any] | None, timeout: float = 8.0) -> None:
@@ -469,11 +531,105 @@ def stop_process_group(proc: subprocess.Popen[Any] | None, timeout: float = 8.0)
             pass
 
 
+@dataclass
+class ServerSlot:
+    api: ApiClient
+    resolved_teams: list[tuple[int, str, str]]
+
+
+class ServerPool:
+    """Manages 1..N independent local game-server instances on ports 8080..8080+N-1."""
+
+    def __init__(
+        self,
+        repo_root: Path,
+        base_url: str,
+        admin_secret: str,
+        count: int,
+        log_dir: Path,
+        *,
+        auto_start: bool = True,
+        server_jar: Path | None = None,
+    ) -> None:
+        self.repo_root = repo_root
+        self.urls = build_server_urls(base_url, count)
+        self.admin_secret = admin_secret
+        self.log_dir = log_dir
+        self.auto_start = auto_start
+        self.server_jar = server_jar
+        self._procs: list[tuple[subprocess.Popen[Any], Any, Path, ApiClient]] = []
+        self._queue: queue.Queue[ServerSlot] = queue.Queue()
+
+    def start(self) -> None:
+        apis = [ApiClient(u, self.admin_secret) for u in self.urls]
+        to_wait: list[tuple[subprocess.Popen[Any], Any, Path, ApiClient]] = []
+
+        for api in apis:
+            if api.is_healthy():
+                print(f"[server:{api.port}] Using already-running game-server at {api.base_url}", flush=True)
+                continue
+            if not self.auto_start:
+                raise RuntimeError(
+                    f"Game server at {api.base_url} is not healthy and --no-start-server was set"
+                )
+            log_path = self.log_dir / f"game-server-{api.port}.log"
+            proc, fh = start_local_server(self.repo_root, api, log_path, server_jar=self.server_jar)
+            entry = (proc, fh, log_path, api)
+            self._procs.append(entry)
+            to_wait.append(entry)
+
+        if to_wait:
+            deadline = time.time() + 180.0
+            pending = list(to_wait)
+            while pending and time.time() < deadline:
+                still_pending = []
+                for proc, fh, log_path, api in pending:
+                    if proc.poll() is not None:
+                        tail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+                        self.stop()
+                        raise RuntimeError(
+                            f"game-server on port {api.port} exited early (code {proc.returncode}):\n{tail}"
+                        )
+                    if api.is_healthy():
+                        print(f"[server:{api.port}] Healthy.", flush=True)
+                    else:
+                        still_pending.append((proc, fh, log_path, api))
+                pending = still_pending
+                if pending:
+                    time.sleep(1.0)
+            if pending:
+                ports = [p[3].port for p in pending]
+                self.stop()
+                raise TimeoutError(f"Timed out waiting for local game-servers on ports {ports}")
+
+        for api in apis:
+            resolved = resolve_team_ids(api)
+            self._queue.put(ServerSlot(api=api, resolved_teams=resolved))
+
+    def acquire(self) -> ServerSlot:
+        return self._queue.get()
+
+    def release(self, slot: ServerSlot) -> None:
+        self._queue.put(slot)
+
+    def stop(self) -> None:
+        if not self._procs:
+            return
+        print(f"[server] Stopping {len(self._procs)} local game-server(s)...", flush=True)
+        for proc, fh, _, _ in self._procs:
+            stop_process_group(proc)
+            try:
+                fh.close()
+            except Exception:
+                pass
+        self._procs.clear()
+
+
 def resolve_team_ids(api: ApiClient) -> list[tuple[int, str, str]]:
     """Map README team names + keys to live DB team IDs from GET /admin/teams."""
     status, teams = api.request("GET", "/admin/teams", admin=True)
     if status != 200 or not isinstance(teams, list):
-        raise RuntimeError(f"GET /admin/teams failed: HTTP {status} {teams}")
+        raise RuntimeError(f"GET /admin/teams failed on {api.base_url}: HTTP {status} {teams}")
     by_name = {t["name"]: int(t["id"]) for t in teams}
     resolved: list[tuple[int, str, str]] = []
     for name, key in README_TEAMS:
@@ -491,29 +647,85 @@ def cancel_active_games(api: ApiClient) -> None:
             if g.get("status") in ("CREATED", "AUCTION", "PLAYING"):
                 gid = g["id"]
                 api.request("POST", f"/admin/game/{gid}/cancel", admin=True)
-    # Also ensure live state is reset to LOBBY if stuck in FINISHED
     st_code, st_body = api.request("GET", "/admin/status", admin=True)
     if st_code == 200 and isinstance(st_body, dict) and st_body.get("phase") != "LOBBY":
         api.request("POST", "/admin/reset", admin=True)
+
+
+def parse_bot_token(token: str) -> BotSpec:
+    """Parse one seat token.
+
+    Supported forms:
+      - playbot | playbot-fixed
+      - spicebot | spicebot:A | spicebot:B | spicebot:C
+      - spicebot:persona=shark|sniper|hoarder|warrior|...
+      - spicebot:params=/path/to/params.json
+      - spicebot:C:persona=shark | spicebot:C:params=path.json
+    """
+    raw = token.strip()
+    low = raw.lower()
+    if low in ("playbot", "playbot-fixed"):
+        return BotSpec(bot_type="playbot", strategy="", label="playbot-fixed")
+    if low == "spicebot":
+        return BotSpec(bot_type="spicebot", strategy="C", label="spicebot:C")
+    if not low.startswith("spicebot:"):
+        raise ValueError(
+            f"Unknown bot token '{raw}' (use playbot, spicebot:C, spicebot:persona=<name>, or spicebot:params=<path>)"
+        )
+
+    rest = raw[len("spicebot:") :]
+    # Split parts while preserving Windows/URL colons inside params=... if any
+    strategy = "C"
+    persona = ""
+    params_path = ""
+
+    # Tokenize key=val or bare strategy (A/B/C/naive)
+    if rest.startswith("params=") and ":persona=" not in rest and ":strategy=" not in rest:
+        params_path = rest[len("params=") :].strip()
+    else:
+        parts = rest.split(":")
+        i = 0
+        while i < len(parts):
+            part = parts[i].strip()
+            if part.startswith("persona="):
+                persona = part[len("persona=") :].strip()
+            elif part.startswith("strategy="):
+                strategy = part[len("strategy=") :].strip()
+            elif part.startswith("params="):
+                # Re-join remainder if Windows drive letter had a colon like C:\...
+                val = part[len("params=") :]
+                if len(val) == 1 and val.isalpha() and i + 1 < len(parts):
+                    val = val + ":" + parts[i + 1]
+                    i += 1
+                params_path = val.strip()
+            elif part in ("A", "B", "C", "naive"):
+                strategy = part
+            elif part:
+                raise ValueError(f"Unrecognized spicebot qualifier '{part}' in '{raw}'")
+            i += 1
+
+    label_parts = []
+    if persona:
+        label_parts.append(f"persona={persona}")
+    if params_path:
+        label_parts.append(f"params={Path(params_path).name}")
+    if not label_parts:
+        label_parts.append(strategy)
+    label = "spicebot:" + ":".join(label_parts)
+    return BotSpec(
+        bot_type="spicebot",
+        strategy=strategy,
+        label=label,
+        persona=persona,
+        params_path=params_path,
+    )
 
 
 def parse_lineup(lineup_str: str) -> list[BotSpec]:
     items = [s.strip() for s in lineup_str.split(",") if s.strip()]
     if len(items) != 8:
         raise ValueError(f"--lineup must specify exactly 8 bots, got {len(items)}: {items}")
-    specs: list[BotSpec] = []
-    for item in items:
-        low = item.lower()
-        if low in ("playbot", "playbot-fixed"):
-            specs.append(BotSpec("playbot", "", "playbot-fixed"))
-        elif low.startswith("spicebot:"):
-            strat = item.split(":", 1)[1].strip()
-            specs.append(BotSpec("spicebot", strat, f"spicebot:{strat}"))
-        elif low == "spicebot":
-            specs.append(BotSpec("spicebot", "A", "spicebot:A"))
-        else:
-            raise ValueError(f"Unknown bot token in --lineup: '{item}' (use playbot or spicebot:<A|B|C>)")
-    return specs
+    return [parse_bot_token(item) for item in items]
 
 
 def build_matchups(args: argparse.Namespace) -> list[tuple[str, list[BotSpec]]]:
@@ -531,12 +743,11 @@ def build_matchups(args: argparse.Namespace) -> list[tuple[str, list[BotSpec]]]:
             lineup += [BotSpec("playbot", "", "playbot-fixed") for _ in range(8 - ours_count)]
             matchups.append((f"strategy_{strat}", lineup))
         return matchups
-    # Default: 8x playbot-fixed sparring test
     return [("sparring_8x_playbot", [BotSpec("playbot", "", "playbot-fixed") for _ in range(8)])]
 
 
 def rotate_lineup(base_lineup: list[BotSpec], shift: int) -> list[BotSpec]:
-    """Rotate seat assignments so our bot(s) occupy seat (i + shift) % 8."""
+    """Rotate seat assignments so seat i moves to (i + shift) % 8."""
     n = len(base_lineup)
     shift = shift % n
     if shift == 0:
@@ -544,7 +755,38 @@ def rotate_lineup(base_lineup: list[BotSpec], shift: int) -> list[BotSpec]:
     return base_lineup[-shift:] + base_lineup[:-shift]
 
 
-def launch_bot(
+def _warn_legacy_once(reason: str) -> None:
+    global _LEGACY_FALLBACK_WARNED
+    with _LEGACY_WARN_LOCK:
+        if not _LEGACY_FALLBACK_WARNED:
+            print(f"[WARN] {reason}", flush=True)
+            _LEGACY_FALLBACK_WARNED = True
+
+
+def _legacy_flags_from_params(params_path: str) -> list[str]:
+    """Translate overlapping Params fields to pre-Task-1 spicebot CLI flags when --params is absent."""
+    try:
+        data = json.loads(Path(params_path).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    mapping = {
+        "Undercut": "--undercut",
+        "CashForStock": "--cash-for-stock",
+        "SnipeMs": "--snipe-ms",
+        "EndgameTicks": "--endgame-ticks",
+        "InitDuration": "--init-duration",
+    }
+    flags: list[str] = []
+    for k, flag in mapping.items():
+        if k in data and data[k] is not None:
+            flags += [flag, str(data[k])]
+    return flags
+
+
+def build_bot_command(
+    *,
     seat: SeatAssignment,
     server_url: str,
     playbot_bin: Path | None,
@@ -552,8 +794,8 @@ def launch_bot(
     playbot_extra: list[str],
     spicebot_extra: list[str],
     default_playbot_dur: int,
-    log_path: Path,
-) -> tuple[subprocess.Popen[Any], Any]:
+    spicebot_caps: SpicebotCapabilities | None = None,
+) -> list[str]:
     if seat.spec.bot_type == "playbot":
         assert playbot_bin is not None
         cmd = [str(playbot_bin), "--server", server_url, "--api-key", seat.api_key]
@@ -562,19 +804,82 @@ def launch_bot(
         ):
             cmd += ["--contract-dur", str(default_playbot_dur)]
         cmd += playbot_extra
-    elif seat.spec.bot_type == "spicebot":
+        return cmd
+
+    if seat.spec.bot_type == "spicebot":
         assert spicebot_bin is not None
+        caps = spicebot_caps or SpicebotCapabilities(has_persona=True, has_params=True)
         cmd = [
             str(spicebot_bin),
             "--server",
             server_url,
             "--api-key",
             seat.api_key,
-            f"--strategy={seat.spec.strategy}",
-        ] + spicebot_extra
-    else:
-        raise ValueError(f"Unsupported bot_type: {seat.spec.bot_type}")
+            f"--strategy={seat.spec.strategy or 'C'}",
+        ]
+        if seat.spec.persona:
+            if caps.has_persona:
+                cmd += ["--persona", seat.spec.persona]
+            else:
+                _warn_legacy_once(
+                    "spicebot binary does not expose --persona yet; running default strategy C until Claude merges Task 3"
+                )
+        if seat.spec.params_path:
+            if caps.has_params:
+                cmd += ["--params", seat.spec.params_path]
+            else:
+                _warn_legacy_once(
+                    "spicebot binary does not expose --params yet; mapping overlapping fields to legacy CLI flags until Claude merges Task 1"
+                )
+                cmd += _legacy_flags_from_params(seat.spec.params_path)
+        cmd += spicebot_extra
+        return cmd
 
+    raise ValueError(f"Unsupported bot_type: {seat.spec.bot_type}")
+
+
+def extract_params_hash(log_path: Path, params_path: str = "") -> str:
+    """Extract `hash=<8 hex>` from spicebot's startup `msg=params` log line."""
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        m = _PARAMS_HASH_RE.search(text)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    # Fallback when running against pre-Task-1 binary that doesn't log msg=params yet
+    if params_path:
+        try:
+            raw = json.loads(Path(params_path).read_text(encoding="utf-8"))
+            canon = json.dumps(raw, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            return hashlib.sha256(canon).hexdigest()[:8]
+        except Exception:
+            pass
+    return ""
+
+
+def launch_bot(
+    *,
+    seat: SeatAssignment,
+    server_url: str,
+    playbot_bin: Path | None,
+    spicebot_bin: Path | None,
+    playbot_extra: list[str],
+    spicebot_extra: list[str],
+    default_playbot_dur: int,
+    log_path: Path,
+    spicebot_caps: SpicebotCapabilities,
+) -> tuple[subprocess.Popen[Any], Any]:
+    cmd = build_bot_command(
+        seat=seat,
+        server_url=server_url,
+        playbot_bin=playbot_bin,
+        spicebot_bin=spicebot_bin,
+        playbot_extra=playbot_extra,
+        spicebot_extra=spicebot_extra,
+        default_playbot_dur=default_playbot_dur,
+        spicebot_caps=spicebot_caps,
+    )
     log_path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
@@ -595,13 +900,12 @@ def wait_for_lobby_ready(
     expected = {a.team_name for a in assignments}
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        # Check for early bot crashes
         for seat, proc, log_path in bot_procs:
             if proc.poll() is not None:
                 tail = log_path.read_text(encoding="utf-8", errors="replace")[-1500:]
                 raise RuntimeError(
                     f"Bot {seat.spec.label} ({seat.team_name}) exited early (code {proc.returncode}) "
-                    f"during LOBBY:\n{tail}"
+                    f"during LOBBY on {api.base_url}:\n{tail}"
                 )
         status, body = api.request("GET", "/admin/lobby", admin=True)
         if status == 200 and isinstance(body, dict):
@@ -617,77 +921,155 @@ def wait_for_lobby_ready(
                 return
         time.sleep(0.25)
     status, body = api.request("GET", "/admin/lobby", admin=True)
-    raise TimeoutError(f"Timed out waiting for all 8 bots to connect in LOBBY. Last /admin/lobby: {body}")
+    raise TimeoutError(
+        f"Timed out waiting for all 8 bots to connect in LOBBY on {api.base_url}. Last /admin/lobby: {body}"
+    )
+
+
+SCORES_HEADER = [
+    "run_id",
+    "game_index",
+    "game_id",
+    "matchup_label",
+    "seat_index",
+    "team_name",
+    "bot_type",
+    "bot_strategy",
+    "persona",
+    "params_hash",
+    "rank",
+    "score",
+    "balance",
+    "total_revenue",
+    "inventory_value",
+    "contract_refund_value",
+    "owned_stores",
+    "classification",
+    "ticks_logged",
+    "duration_s",
+]
+
+TICKS_HEADER = [
+    "run_id",
+    "game_index",
+    "game_id",
+    "matchup_label",
+    "tick",
+    "phase",
+    "seat_index",
+    "team_name",
+    "bot_type",
+    "bot_strategy",
+    "score",
+    "balance",
+    "total_revenue",
+    "owned_stores",
+    "avg_rating",
+    "avg_price",
+    "total_inventory",
+    "classification",
+]
+
+STORES_HEADER = [
+    "run_id",
+    "game_index",
+    "game_id",
+    "matchup_label",
+    "tick",
+    "store_id",
+    "store_name",
+    "owner_team",
+    "bot_type",
+    "bot_strategy",
+    "rating",
+    "price",
+    "inventory",
+    "shelf_capacity",
+    "total_revenue",
+]
 
 
 def run_single_game(
     *,
     api: ApiClient,
-    args: argparse.Namespace,
+    playing_ticks: int,
+    tick_ms: int,
+    auction_round_seconds: int,
+    starting_balance: int,
+    auction_strategy: str,
+    map_id: int | None,
+    game_timeout: float,
     run_id: str,
     game_index: int,
     matchup_label: str,
     assignments: list[SeatAssignment],
     playbot_bin: Path | None,
     spicebot_bin: Path | None,
+    spicebot_caps: SpicebotCapabilities,
     playbot_extra: list[str],
     spicebot_extra: list[str],
-    scores_writer: csv.writer,
-    ticks_writer: csv.writer,
+    scores_writer: csv.writer | None,
+    ticks_writer: csv.writer | None,
     stores_writer: csv.writer | None,
     csv_lock: threading.Lock,
     bot_logs_dir: Path,
+    collect_store_detail: bool = True,
+    verbose: bool = True,
 ) -> list[dict[str, Any]]:
     cancel_active_games(api)
 
     init_body: dict[str, Any] = {
         "name": f"tournament-{run_id}-{matchup_label}-g{game_index}",
-        "tickIntervalMs": args.tick_ms,
-        "playingTicks": args.playing_ticks,
-        "auctionRoundDurationSeconds": args.auction_round_seconds,
-        "startingBalance": args.starting_balance,
+        "tickIntervalMs": tick_ms,
+        "playingTicks": playing_ticks,
+        "auctionRoundDurationSeconds": auction_round_seconds,
+        "startingBalance": starting_balance,
         "participatingTeamIds": [a.team_id for a in assignments],
-        "mapId": args.map_id,
-        "auctionStrategy": args.auction_strategy,
+        "mapId": map_id,
+        "auctionStrategy": auction_strategy,
     }
     status, init_resp = api.request("POST", "/admin/game/init", body=init_body, admin=True)
     if status not in (200, 201) or not isinstance(init_resp, dict) or "gameId" not in init_resp:
-        raise RuntimeError(f"POST /admin/game/init failed: HTTP {status} {init_resp}")
+        raise RuntimeError(f"POST /admin/game/init failed on {api.base_url}: HTTP {status} {init_resp}")
     game_id = int(init_resp["gameId"])
 
     status, pub_resp = api.request("POST", f"/admin/game/{game_id}/publish", admin=True)
     if status != 200:
-        raise RuntimeError(f"POST /admin/game/{game_id}/publish failed: HTTP {status} {pub_resp}")
+        raise RuntimeError(f"POST /admin/game/{game_id}/publish failed on {api.base_url}: HTTP {status} {pub_resp}")
 
-    default_playbot_dur = min(20, max(2, math.floor(args.playing_ticks * 0.1)))
+    default_playbot_dur = min(20, max(2, math.floor(playing_ticks * 0.1)))
     assignments_by_name = {a.team_name: a for a in assignments}
 
     ours_seats = [f"{a.team_name}({a.spec.label})" for a in assignments if a.spec.bot_type == "spicebot"]
     seat_summary = ", ".join(ours_seats) if ours_seats else "8x playbot-fixed"
-    print(
-        f"[game {game_index}] id={game_id} matchup={matchup_label} "
-        f"ticks={args.playing_ticks}x{args.tick_ms}ms auction={args.auction_round_seconds}s "
-        f"seats=[{seat_summary}]",
-        flush=True,
-    )
+    if verbose:
+        print(
+            f"[game {game_index} @:{api.port}] id={game_id} matchup={matchup_label} "
+            f"ticks={playing_ticks}x{tick_ms}ms auction={auction_round_seconds}s "
+            f"seats=[{seat_summary}]",
+            flush=True,
+        )
 
     bot_procs: list[tuple[SeatAssignment, subprocess.Popen[Any], Path]] = []
     bot_files: list[Any] = []
+    log_by_team: dict[str, Path] = {}
     spectator: SpectatorTickLogger | None = None
     t0 = time.time()
     try:
         for seat in assignments:
             safe_team = seat.team_name.replace(" ", "_")
-            log_path = bot_logs_dir / f"g{game_index:03d}_id{game_id}_{safe_team}_{seat.spec.bot_type}.log"
+            log_path = bot_logs_dir / f"g{game_index:03d}_p{api.port}_id{game_id}_{safe_team}_{seat.spec.bot_type}.log"
+            log_by_team[seat.team_name] = log_path
             proc, fh = launch_bot(
                 seat=seat,
-                server_url=args.server,
+                server_url=api.base_url,
                 playbot_bin=playbot_bin,
                 spicebot_bin=spicebot_bin,
                 playbot_extra=playbot_extra,
                 spicebot_extra=spicebot_extra,
                 default_playbot_dur=default_playbot_dur,
                 log_path=log_path,
+                spicebot_caps=spicebot_caps,
             )
             bot_procs.append((seat, proc, log_path))
             bot_files.append(fh)
@@ -704,16 +1086,17 @@ def run_single_game(
             ticks_writer=ticks_writer,
             stores_writer=stores_writer,
             csv_lock=csv_lock,
-            collect_store_detail=not args.skip_store_detail,
+            collect_store_detail=collect_store_detail,
         )
         spectator.start()
 
         status, auc_resp = api.request("POST", f"/admin/game/{game_id}/start-auction", admin=True)
         if status != 200:
-            raise RuntimeError(f"POST /admin/game/{game_id}/start-auction failed: HTTP {status} {auc_resp}")
+            raise RuntimeError(
+                f"POST /admin/game/{game_id}/start-auction failed on {api.base_url}: HTTP {status} {auc_resp}"
+            )
 
-        # Wait for game completion (SSE event + admin status watchdog)
-        deadline = time.time() + args.game_timeout
+        deadline = time.time() + game_timeout
         last_progress = time.time()
         while time.time() < deadline:
             if spectator.finished_event.wait(timeout=2.0):
@@ -722,22 +1105,20 @@ def run_single_game(
             if st_code == 200 and isinstance(gstatus, dict):
                 gst = gstatus.get("status")
                 if gst in ("FINISHED", "CANCELLED"):
-                    # Give SSE a short grace period to flush final tick
                     spectator.finished_event.wait(timeout=2.0)
                     break
-                if time.time() - last_progress >= 20.0:
+                if verbose and time.time() - last_progress >= 25.0:
                     print(
-                        f"  ... game {game_index} (id={game_id}) status={gst} "
-                        f"tick={spectator.last_logged_tick}/{args.playing_ticks}",
+                        f"  ... game {game_index} (@:{api.port} id={game_id}) status={gst} "
+                        f"tick={spectator.last_logged_tick}/{playing_ticks}",
                         flush=True,
                     )
                     last_progress = time.time()
         else:
             api.request("POST", f"/admin/game/{game_id}/cancel", admin=True)
-            raise TimeoutError(f"Game {game_id} timed out after {args.game_timeout}s")
+            raise TimeoutError(f"Game {game_id} on {api.base_url} timed out after {game_timeout}s")
 
         elapsed = time.time() - t0
-        # Give bots a moment to exit cleanly on FINISHED
         end_wait = time.time() + 5.0
         for _, proc, _ in bot_procs:
             rem = max(0.0, end_wait - time.time())
@@ -745,11 +1126,16 @@ def run_single_game(
                 proc.wait(timeout=rem)
             except subprocess.TimeoutExpired:
                 pass
+        # Flush bot log handles before parsing params_hash
+        for fh in bot_files:
+            try:
+                fh.flush()
+            except Exception:
+                pass
 
-        # Fetch authoritative archived results + final leaderboard classifications
         res_code, res_body = api.request("GET", f"/admin/game/{game_id}/results", admin=True)
         if res_code != 200 or not isinstance(res_body, dict) or not res_body.get("resultsAvailable"):
-            raise RuntimeError(f"GET /admin/game/{game_id}/results failed: HTTP {res_code} {res_body}")
+            raise RuntimeError(f"GET /admin/game/{game_id}/results failed on {api.base_url}: HTTP {res_code} {res_body}")
 
         lb_code, lb_body = api.request("GET", "/leaderboard", api_key=SPECTATOR_KEY)
         class_by_team: dict[str, str] = {}
@@ -767,16 +1153,25 @@ def run_single_game(
             tname = s["teamName"]
             seat = assignments_by_name[tname]
             cls = class_by_team.get(tname, "")
+            params_hash = (
+                extract_params_hash(log_by_team[tname], seat.spec.params_path)
+                if seat.spec.bot_type == "spicebot"
+                else ""
+            )
             rec = {
                 "run_id": run_id,
                 "game_index": game_index,
                 "game_id": game_id,
+                "server_port": api.port,
                 "matchup_label": matchup_label,
                 "seat_index": seat.seat_index,
                 "team_name": tname,
                 "bot_type": seat.spec.bot_type,
                 "bot_strategy": seat.spec.strategy,
+                "persona": seat.spec.persona,
+                "params_hash": params_hash,
                 "bot_label": seat.spec.label,
+                "candidate_id": seat.spec.candidate_id,
                 "rank": int(s["rank"]),
                 "score": int(s["finalScore"]),
                 "balance": int(s["balance"]),
@@ -799,6 +1194,8 @@ def run_single_game(
                     rec["team_name"],
                     rec["bot_type"],
                     rec["bot_strategy"],
+                    rec["persona"],
+                    rec["params_hash"],
                     rec["rank"],
                     rec["score"],
                     rec["balance"],
@@ -812,24 +1209,26 @@ def run_single_game(
                 ]
             )
 
-        with csv_lock:
-            scores_writer.writerows(score_rows)
+        if scores_writer is not None:
+            with csv_lock:
+                scores_writer.writerows(score_rows)
 
-        # Print per-game leaderboard
-        print(
-            f"  [done] game {game_index} (id={game_id}) in {elapsed:.1f}s "
-            f"(ticks_logged={spectator.ticks_logged}/{args.playing_ticks})",
-            flush=True,
-        )
-        for r in game_records:
-            cls_tag = f" [{r['classification']}]" if r["classification"] else ""
+        if verbose:
             print(
-                f"    #{r['rank']} {r['team_name']:12s} ({r['bot_label']:13s}) "
-                f"score={r['score']:8d} bal={r['balance']:8d} rev={r['total_revenue']:8d} "
-                f"inv={r['inventory_value']:6d} ref={r['contract_refund_value']:6d} "
-                f"stores={r['owned_stores']}{cls_tag}",
+                f"  [done] game {game_index} (@:{api.port} id={game_id}) in {elapsed:.1f}s "
+                f"(ticks_logged={spectator.ticks_logged}/{playing_ticks})",
                 flush=True,
             )
+            for r in game_records:
+                cls_tag = f" [{r['classification']}]" if r["classification"] else ""
+                ph_tag = f" hash={r['params_hash']}" if r["params_hash"] else ""
+                print(
+                    f"    #{r['rank']} {r['team_name']:12s} ({r['bot_label']:24s}) "
+                    f"score={r['score']:8d} bal={r['balance']:8d} rev={r['total_revenue']:8d} "
+                    f"inv={r['inventory_value']:6d} ref={r['contract_refund_value']:6d} "
+                    f"stores={r['owned_stores']}{ph_tag}{cls_tag}",
+                    flush=True,
+                )
         return game_records
     finally:
         if spectator is not None:
@@ -851,7 +1250,7 @@ def format_summary(all_records: list[dict[str, Any]]) -> str:
 
     lines = [
         "=== TOURNAMENT SUMMARY ===",
-        f"{'Matchup':20s} {'Bot':14s} {'N':>4s} {'MeanScore':>10s} {'Std':>8s} "
+        f"{'Matchup':20s} {'Bot':24s} {'N':>4s} {'MeanScore':>10s} {'Std':>8s} "
         f"{'Min':>9s} {'Max':>9s} {'MeanRank':>8s} {'Wins':>6s} {'DNQ':>4s} {'MeanStores':>10s}",
     ]
     for (matchup, bot_label), rows in sorted(groups.items()):
@@ -863,7 +1262,7 @@ def format_summary(all_records: list[dict[str, Any]]) -> str:
         mean_s = statistics.mean(scores)
         std_s = statistics.stdev(scores) if len(scores) > 1 else 0.0
         lines.append(
-            f"{matchup:20s} {bot_label:14s} {len(rows):4d} {mean_s:10.1f} {std_s:8.1f} "
+            f"{matchup:20s} {bot_label:24s} {len(rows):4d} {mean_s:10.1f} {std_s:8.1f} "
             f"{min(scores):9d} {max(scores):9d} {statistics.mean(ranks):8.2f} "
             f"{wins:3d}/{len(rows):<2d} {dnqs:4d} {statistics.mean(stores):10.2f}"
         )
@@ -872,12 +1271,14 @@ def format_summary(all_records: list[dict[str, Any]]) -> str:
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Spice Rush local tournament runner")
-    p.add_argument("--server", default="http://localhost:8080", help="Game server base URL")
+    p.add_argument("--server", default="http://localhost:8080", help="Base game server URL")
+    p.add_argument("--servers", type=int, default=1, help="Number of parallel local servers on ports 8080..8080+N-1")
+    p.add_argument("--server-jar", default="", help="Path to prebuilt game-server JAR (used instead of mvn)")
     p.add_argument("--admin-secret", default="changeme-local", help="Admin secret header value")
     p.add_argument(
         "--no-start-server",
         action="store_true",
-        help="Do not auto-start mvn spring-boot:run if server is down",
+        help="Do not auto-start game-server instances if ports are down",
     )
     p.add_argument("--playing-ticks", type=int, default=500, help="playingTicks per game (default: 500)")
     p.add_argument("--tick-ms", type=int, default=500, help="tickIntervalMs per game (default: 500)")
@@ -910,14 +1311,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--lineup",
         default="",
-        help="Explicit 8-bot lineup rotated each game, e.g. spicebot:A,spicebot:B,playbot,...",
+        help="Explicit 8-bot lineup rotated each game, e.g. spicebot:C,spicebot:persona=shark,spicebot:params=p.json,playbot,...",
     )
     p.add_argument("--playbot-dir", default="playbot-fixed", help="Sparring bot dir relative to repo root")
     p.add_argument("--spicebot-dir", default="spicebot", help="Our bot dir relative to repo root")
     p.add_argument("--playbot-args", default="", help="Extra CLI flags passed to playbot-fixed")
     p.add_argument("--spicebot-args", default="", help="Extra CLI flags passed to spicebot")
     p.add_argument("--out-dir", default="tools/results", help="Base output directory for CSVs and logs")
-    p.add_argument("--run-id", default="", help="Optional run identifier (default: UTC timestamp)")
+    p.add_argument("--run-id", default="", help="Optional run identifier (default: timestamp)")
     p.add_argument(
         "--skip-store-detail",
         action="store_true",
@@ -955,18 +1356,22 @@ def main() -> int:
         if needs_spicebot
         else None
     )
+    spicebot_caps = detect_spicebot_flags(spicebot_bin) if needs_spicebot else SpicebotCapabilities()
 
     playbot_extra = shlex.split(args.playbot_args)
     spicebot_extra = shlex.split(args.spicebot_args)
+    server_jar = Path(args.server_jar).resolve() if args.server_jar else None
 
-    api = ApiClient(args.server, args.admin_secret)
-    server_proc: subprocess.Popen[Any] | None = None
-    if not api.is_healthy():
-        if args.no_start_server:
-            raise RuntimeError(f"Game server at {args.server} is not healthy and --no-start-server was set")
-        server_proc = start_local_server(repo_root, api, out_dir / "game-server.log")
-    else:
-        print(f"[server] Using running game-server at {args.server}", flush=True)
+    pool = ServerPool(
+        repo_root=repo_root,
+        base_url=args.server,
+        admin_secret=args.admin_secret,
+        count=args.servers,
+        log_dir=out_dir,
+        auto_start=not args.no_start_server,
+        server_jar=server_jar,
+    )
+    pool.start()
 
     scores_path = out_dir / "scores.csv"
     ticks_path = out_dir / "ticks.csv"
@@ -975,9 +1380,9 @@ def main() -> int:
 
     all_records: list[dict[str, Any]] = []
     csv_lock = threading.Lock()
+    t_wall_start = time.time()
 
     try:
-        resolved_teams = resolve_team_ids(api)
         with (
             open(scores_path, "w", newline="", encoding="utf-8") as sf,
             open(ticks_path, "w", newline="", encoding="utf-8") as tf,
@@ -992,95 +1397,48 @@ def main() -> int:
                 ticks_writer = csv.writer(tf)
                 stores_writer = csv.writer(stf) if stf is not None else None
 
-                scores_writer.writerow(
-                    [
-                        "run_id",
-                        "game_index",
-                        "game_id",
-                        "matchup_label",
-                        "seat_index",
-                        "team_name",
-                        "bot_type",
-                        "bot_strategy",
-                        "rank",
-                        "score",
-                        "balance",
-                        "total_revenue",
-                        "inventory_value",
-                        "contract_refund_value",
-                        "owned_stores",
-                        "classification",
-                        "ticks_logged",
-                        "duration_s",
-                    ]
-                )
-                ticks_writer.writerow(
-                    [
-                        "run_id",
-                        "game_index",
-                        "game_id",
-                        "matchup_label",
-                        "tick",
-                        "phase",
-                        "seat_index",
-                        "team_name",
-                        "bot_type",
-                        "bot_strategy",
-                        "score",
-                        "balance",
-                        "total_revenue",
-                        "owned_stores",
-                        "avg_rating",
-                        "avg_price",
-                        "total_inventory",
-                        "classification",
-                    ]
-                )
+                scores_writer.writerow(SCORES_HEADER)
+                ticks_writer.writerow(TICKS_HEADER)
                 if stores_writer is not None:
-                    stores_writer.writerow(
-                        [
-                            "run_id",
-                            "game_index",
-                            "game_id",
-                            "matchup_label",
-                            "tick",
-                            "store_id",
-                            "store_name",
-                            "owner_team",
-                            "bot_type",
-                            "bot_strategy",
-                            "rating",
-                            "price",
-                            "inventory",
-                            "shelf_capacity",
-                            "total_revenue",
-                        ]
-                    )
+                    stores_writer.writerow(STORES_HEADER)
 
+                tasks: list[tuple[int, str, list[BotSpec]]] = []
                 game_counter = 0
                 for matchup_label, base_lineup in matchups:
                     for g in range(args.games):
                         game_counter += 1
-                        rotated = rotate_lineup(base_lineup, g)
+                        tasks.append((game_counter, matchup_label, rotate_lineup(base_lineup, g)))
+
+                def _worker(task: tuple[int, str, list[BotSpec]]) -> list[dict[str, Any]]:
+                    g_idx, m_label, rotated = task
+                    slot = pool.acquire()
+                    try:
                         assignments = [
                             SeatAssignment(
                                 seat_index=i,
-                                team_id=resolved_teams[i][0],
-                                team_name=resolved_teams[i][1],
-                                api_key=resolved_teams[i][2],
+                                team_id=slot.resolved_teams[i][0],
+                                team_name=slot.resolved_teams[i][1],
+                                api_key=slot.resolved_teams[i][2],
                                 spec=rotated[i],
                             )
                             for i in range(8)
                         ]
                         recs = run_single_game(
-                            api=api,
-                            args=args,
+                            api=slot.api,
+                            playing_ticks=args.playing_ticks,
+                            tick_ms=args.tick_ms,
+                            auction_round_seconds=args.auction_round_seconds,
+                            starting_balance=args.starting_balance,
+                            auction_strategy=args.auction_strategy,
+                            map_id=args.map_id,
+                            game_timeout=args.game_timeout,
                             run_id=run_id,
-                            game_index=game_counter,
-                            matchup_label=matchup_label,
+                            game_index=g_idx,
+                            matchup_label=m_label,
                             assignments=assignments,
                             playbot_bin=playbot_bin,
                             spicebot_bin=spicebot_bin,
+                            spicebot_caps=spicebot_caps,
                             playbot_extra=playbot_extra,
                             spicebot_extra=spicebot_extra,
                             scores_writer=scores_writer,
@@ -1088,17 +1446,33 @@ def main() -> int:
                             stores_writer=stores_writer,
                             csv_lock=csv_lock,
                             bot_logs_dir=bot_logs_dir,
+                            collect_store_detail=not args.skip_store_detail,
                         )
-                        all_records.extend(recs)
-                        sf.flush()
-                        tf.flush()
-                        if stf is not None:
-                            stf.flush()
+                        with csv_lock:
+                            sf.flush()
+                            tf.flush()
+                            if stf is not None:
+                                stf.flush()
+                        return recs
+                    finally:
+                        pool.release(slot)
+
+                if args.servers == 1:
+                    for task in tasks:
+                        all_records.extend(_worker(task))
+                else:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=args.servers) as ex:
+                        futs = [ex.submit(_worker, task) for task in tasks]
+                        for fut in concurrent.futures.as_completed(futs):
+                            all_records.extend(fut.result())
             finally:
                 if stf is not None:
                     stf.close()
 
+        wall_s = time.time() - t_wall_start
+        games_per_hr = (len(tasks) / wall_s) * 3600.0 if wall_s > 0 else 0.0
         summary = format_summary(all_records)
+        summary += f"\n\nWall time: {wall_s:.1f}s across {len(tasks)} games on {args.servers} server(s) ({games_per_hr:.1f} games/hr)"
         print("\n" + summary, flush=True)
         summary_path.write_text(summary + "\n", encoding="utf-8")
         print(f"\n[output] Saved results to: {out_dir}", flush=True)
@@ -1108,9 +1482,7 @@ def main() -> int:
             print(f"  stores:  {stores_path}")
         return 0
     finally:
-        if server_proc is not None:
-            print("[server] Stopping local game-server started by harness...", flush=True)
-            stop_process_group(server_proc)
+        pool.stop()
 
 
 if __name__ == "__main__":

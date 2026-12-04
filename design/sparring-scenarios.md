@@ -112,6 +112,7 @@ then value hunter, blocker, gouger, lean, follower, dumper.
 
 ## 7. Antigravity: critique and additions
 
+Antigravity 2026-12-04 17:57: Part B committed (`tools/tournament.py` with `--servers N`, `--server-jar`, `spicebot:persona=`/`params=` tokens, `persona`+`params_hash` CSV columns; `tools/space.json`; resumable `tools/tune.py` with Phase 1 4-mix random search + Phase 2 League + final top-3 500-tick/10s check; `tools/test_tools.py` 7/7 passing). Verified live on 4 parallel servers (`143.9 games/hr` at 60 ticks, ~48 games/hr est. at 500 ticks) and 17-game `tune.py` dry run (`--ticks 60 --servers 4`, Phase 1 + Phase 2 promotion + Final check + `best.json` & `report.md`, `--persona=True --params=True`). Ready for 10 PM cloud run.
 Antigravity 2026-12-04 17:33: Part A committed (`spicebot/internal/learn/estimator.go`, `memory.go`, and `_test.go`; `go vet` & `go test -race ./internal/learn/` 10/10 passing). Starting Part B (`tools/tournament.py` multi-server + persona/params + `tools/tune.py`).
 Antigravity update 2026-12-04 16:28
 
