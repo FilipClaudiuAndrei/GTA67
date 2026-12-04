@@ -352,6 +352,16 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 	}
 	avgCust := totalPop / ownable
 
+	closed := len(snap.RoundWinners)
+	remaining := nStores - closed
+	full := 0
+	for _, n := range wins {
+		if n >= capStores {
+			full++
+		}
+	}
+	panicDNQ := wins[snap.TeamName] == 0 && remaining <= (nTeams-full)+1
+
 	T := s.gameLength(0)
 	D := int(math.Max(2, math.Floor(float64(T)*s.cfg.DurationFraction)))
 	e := s.computeEcon(snap.Suppliers, D, T)
@@ -361,6 +371,14 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 	}
 	reserve := wc(cust) + float64(slotsLeft-1)*wc(avgCust)
 	budget := float64(bal) - reserve
+	if panicDNQ && bal > 0 {
+		// Never let working-capital reserve force a 0 bid when we have no store yet
+		// and rounds are running out: keep a survival bid budget.
+		survival := math.Min(float64(bal), math.Max(float64(set.MinBid), float64(bal)*0.25))
+		if budget < survival {
+			budget = survival
+		}
+	}
 	if budget <= 0 {
 		return 0
 	}
@@ -391,8 +409,6 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 	}
 
 	// Never finish the auction without a store.
-	closed := len(snap.RoundWinners)
-	remaining := nStores - closed
 	sharks := 0
 	for team := range w.TeamDisplayNames {
 		label := s.prof.Label(team, capStores)
@@ -404,13 +420,7 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 		}
 	}
 	q *= storeFactor(rel, sharks, slotsLeft, remaining, s.cfg.P)
-	full := 0
-	for _, n := range wins {
-		if n >= capStores {
-			full++
-		}
-	}
-	if wins[snap.TeamName] == 0 && remaining <= (nTeams-full)+1 {
+	if panicDNQ {
 		q = math.Max(q, 1.0)
 	}
 
@@ -419,6 +429,9 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 		bid = math.Min(bid, budget*s.cfg.P.BudgetCap)
 	} else {
 		bid = math.Min(bid, budget)
+	}
+	if panicDNQ && float64(set.MinBid) <= budget {
+		bid = math.Max(bid, float64(set.MinBid))
 	}
 	value := units(cust) * (e.pStar - e.cEff) * float64(T-2)
 	bid = math.Min(bid, s.cfg.P.ValueCap*value)
