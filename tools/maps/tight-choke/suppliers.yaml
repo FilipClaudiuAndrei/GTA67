@@ -1,0 +1,6 @@
+suppliers:
+  - name: Monolith Drill Co
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 28
+    capacityPerTick: 1100

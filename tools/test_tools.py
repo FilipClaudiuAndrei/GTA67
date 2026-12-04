@@ -102,6 +102,26 @@ class TestTournamentLineupAndHelpers(unittest.TestCase):
         self.assertIn("/tmp/p.json", cmd)
         self.assertIn("http://localhost:8081", cmd)
 
+    def test_load_map_zip_bytes_and_multipart_upload(self) -> None:
+        import zipfile
+
+        maps_dir = Path(__file__).resolve().parent / "maps"
+        zips = sorted(maps_dir.glob("*.zip"))
+        self.assertGreaterEqual(len(zips), 3, "Expected at least 3 test map zips in tools/maps/")
+
+        required = {"map.yaml", "stores.yaml", "zones.yaml", "suppliers.yaml"}
+        for zp in zips:
+            raw, map_name = tournament.load_map_zip_bytes(zp)
+            self.assertTrue(map_name)
+            with zipfile.ZipFile(zp, "r") as zf:
+                names = set(zf.namelist())
+                self.assertTrue(required.issubset(names), f"{zp.name} missing {required - names}")
+
+        body, content_type = tournament.encode_multipart_file("file", "test.zip", b"PK\x03\x04fake")
+        self.assertIn("multipart/form-data; boundary=", content_type)
+        self.assertIn(b'name="file"; filename="test.zip"', body)
+        self.assertIn(b"PK\x03\x04fake", body)
+
 
 class TestTuneLogic(unittest.TestCase):
     def setUp(self) -> None:

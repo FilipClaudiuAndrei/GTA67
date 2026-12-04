@@ -1,0 +1,65 @@
+stores:
+  - name: Driftwood Hub
+    shelfCapacity: 220
+  - name: Coral Booth
+    shelfCapacity: 150
+  - name: Tidepool Shop
+    shelfCapacity: 140
+  - name: Kelp Counter
+    shelfCapacity: 160
+  - name: Saltmarsh Hub
+    shelfCapacity: 210
+  - name: Reed Market
+    shelfCapacity: 150
+  - name: Heron Post
+    shelfCapacity: 140
+  - name: Sandbar Stall
+    shelfCapacity: 130
+  - name: Pebble Depot
+    shelfCapacity: 160
+  - name: Shellfish Mart
+    shelfCapacity: 150
+  - name: Estuary Hub
+    shelfCapacity: 200
+  - name: Creek Counter
+    shelfCapacity: 140
+  - name: Lagoon Store
+    shelfCapacity: 150
+  - name: Mangrove Post
+    shelfCapacity: 140
+  - name: Reef Market
+    shelfCapacity: 170
+  - name: Breaker Stall
+    shelfCapacity: 130
+  - name: Gull Trading
+    shelfCapacity: 150
+  - name: Cove Hub
+    shelfCapacity: 200
+  - name: Jetty Shop
+    shelfCapacity: 140
+  - name: Harbor Shed
+    shelfCapacity: 160
+  - name: Lighthouse Post
+    shelfCapacity: 150
+  - name: Beacon Counter
+    shelfCapacity: 130
+  - name: Anchor Mart
+    shelfCapacity: 160
+  - name: Wharf Booth
+    shelfCapacity: 140
+  - name: Shoal Store
+    shelfCapacity: 130
+  - name: Atoll Hub
+    shelfCapacity: 220
+  - name: Palm Counter
+    shelfCapacity: 150
+  - name: Dune Hut
+    shelfCapacity: 120
+  - name: Surf Stall
+    shelfCapacity: 140
+  - name: Spray Market
+    shelfCapacity: 150
+  - name: Ghost Pier
+    shelfCapacity: 120
+  - name: Silent Quay
+    shelfCapacity: 120

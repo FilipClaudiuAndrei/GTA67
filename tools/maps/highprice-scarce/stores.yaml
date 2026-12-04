@@ -1,0 +1,25 @@
+stores:
+  - name: Caldera Junction
+    shelfCapacity: 800
+  - name: Obsidian Gate
+    shelfCapacity: 650
+  - name: Magma Exchange
+    shelfCapacity: 600
+  - name: Scoria Counter
+    shelfCapacity: 550
+  - name: Redspire Depot
+    shelfCapacity: 600
+  - name: Crimson Vault
+    shelfCapacity: 550
+  - name: Canyon Outpost
+    shelfCapacity: 500
+  - name: Ironwind Market
+    shelfCapacity: 520
+  - name: Gale Provisioner
+    shelfCapacity: 480
+  - name: Plateau Caravan
+    shelfCapacity: 450
+  - name: Dusthollow Post
+    shelfCapacity: 260
+  - name: Flatland Counter
+    shelfCapacity: 250

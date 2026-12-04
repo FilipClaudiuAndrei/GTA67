@@ -1,0 +1,26 @@
+zones:
+  - name: Obsidian Caldera
+    population: 900
+    stores:
+      - Caldera Junction
+      - Obsidian Gate
+      - Magma Exchange
+      - Scoria Counter
+  - name: Redspire Canyon
+    population: 750
+    stores:
+      - Caldera Junction
+      - Redspire Depot
+      - Crimson Vault
+      - Canyon Outpost
+  - name: Ironwind Plateau
+    population: 600
+    stores:
+      - Ironwind Market
+      - Gale Provisioner
+      - Plateau Caravan
+  - name: Dusthollow Flats
+    population: 150
+    stores:
+      - Dusthollow Post
+      - Flatland Counter

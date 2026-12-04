@@ -1,0 +1,37 @@
+stores:
+  - name: Grand Oasis Plaza
+    shelfCapacity: 600
+  - name: Mirage Dome
+    shelfCapacity: 550
+  - name: Palm Arcade
+    shelfCapacity: 500
+  - name: Springhead Exchange
+    shelfCapacity: 480
+  - name: Oasis Bridge
+    shelfCapacity: 450
+  - name: Salt Terrace Hall
+    shelfCapacity: 380
+  - name: Brine Market
+    shelfCapacity: 340
+  - name: Crystal Stall
+    shelfCapacity: 300
+  - name: Ridge Junction
+    shelfCapacity: 320
+  - name: North Overlook
+    shelfCapacity: 240
+  - name: Cairn Counter
+    shelfCapacity: 220
+  - name: Shale Booth
+    shelfCapacity: 200
+  - name: East Well Post
+    shelfCapacity: 180
+  - name: Cistern Shop
+    shelfCapacity: 160
+  - name: Bucket Kiosk
+    shelfCapacity: 120
+  - name: South Gate
+    shelfCapacity: 110
+  - name: Tiny Caravan Stall
+    shelfCapacity: 80
+  - name: Pocket Spice Booth
+    shelfCapacity: 80

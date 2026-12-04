@@ -1,0 +1,74 @@
+zones:
+  - name: Coral Atoll
+    population: 280
+    stores:
+      - Driftwood Hub
+      - Coral Booth
+      - Tidepool Shop
+  - name: Kelp Shallows
+    population: 240
+    stores:
+      - Driftwood Hub
+      - Kelp Counter
+      - Saltmarsh Hub
+  - name: Saltmarsh Reach
+    population: 220
+    stores:
+      - Saltmarsh Hub
+      - Reed Market
+      - Heron Post
+  - name: Sandbar Spit
+    population: 180
+    stores:
+      - Sandbar Stall
+      - Pebble Depot
+      - Shellfish Mart
+  - name: Estuary Crossing
+    population: 250
+    stores:
+      - Estuary Hub
+      - Creek Counter
+      - Lagoon Store
+  - name: Mangrove Bay
+    population: 190
+    stores:
+      - Estuary Hub
+      - Mangrove Post
+      - Reef Market
+  - name: Breaker Point
+    population: 160
+    stores:
+      - Breaker Stall
+      - Gull Trading
+      - Cove Hub
+  - name: Smuggler Cove
+    population: 170
+    stores:
+      - Cove Hub
+      - Jetty Shop
+      - Harbor Shed
+  - name: Beacon Head
+    population: 110
+    stores:
+      - Lighthouse Post
+      - Beacon Counter
+      - Anchor Mart
+  - name: Wharf District
+    population: 90
+    stores:
+      - Wharf Booth
+      - Shoal Store
+      - Atoll Hub
+  - name: Outer Surf
+    population: 70
+    stores:
+      - Atoll Hub
+      - Palm Counter
+      - Dune Hut
+      - Surf Stall
+      - Spray Market
+  - name: Ghost Atoll
+    population: 0
+    stores:
+      - Ghost Pier
+      - Silent Quay

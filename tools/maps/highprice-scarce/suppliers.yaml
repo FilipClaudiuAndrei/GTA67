@@ -1,0 +1,16 @@
+suppliers:
+  - name: Crown Spice Guild
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 38
+    capacityPerTick: 450
+  - name: Volcanic Extracts
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 44
+    capacityPerTick: 550
+  - name: Deepcore Syndicate
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 50
+    capacityPerTick: 700

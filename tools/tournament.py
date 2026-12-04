@@ -21,6 +21,7 @@ import csv
 import datetime as dt
 import hashlib
 import http.client
+import io
 import json
 import math
 import os
@@ -36,6 +37,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -535,6 +538,95 @@ def stop_process_group(proc: subprocess.Popen[Any] | None, timeout: float = 8.0)
 class ServerSlot:
     api: ApiClient
     resolved_teams: list[tuple[int, str, str]]
+    map_id: int | None = None
+
+
+def load_map_zip_bytes(path: Path) -> tuple[bytes, str]:
+    """Read a map ZIP (or pack a directory of map YAMLs into a ZIP) and return (zip_bytes, map_name)."""
+    required = ("map.yaml", "stores.yaml", "zones.yaml", "suppliers.yaml")
+    if path.is_dir():
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fname in required:
+                f = path / fname
+                if not f.is_file():
+                    raise FileNotFoundError(f"Map directory {path} missing {fname}")
+                zf.writestr(fname, f.read_bytes())
+            for opt in ("generation.json", "outline.json", "stores-geo.json", "zones-geo.json"):
+                f = path / opt
+                if f.is_file():
+                    zf.writestr(opt, f.read_bytes())
+        raw = buf.getvalue()
+    elif path.is_file():
+        raw = path.read_bytes()
+    else:
+        raise FileNotFoundError(f"Map path not found: {path}")
+
+    with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+        names = set(zf.namelist())
+        missing = [r for r in required if r not in names]
+        if missing:
+            raise ValueError(f"Map archive {path} missing required files: {missing}")
+        map_yaml = zf.read("map.yaml").decode("utf-8", errors="replace")
+
+    map_name = ""
+    for line in map_yaml.splitlines():
+        m = re.match(r"^\s*name\s*:\s*(.+?)\s*$", line)
+        if m:
+            map_name = m.group(1).strip().strip('"').strip("'")
+            break
+    if not map_name:
+        raise ValueError(f"Map archive {path}: map.yaml must contain a non-blank 'name'")
+    return raw, map_name
+
+
+def encode_multipart_file(field_name: str, filename: str, content: bytes) -> tuple[bytes, str]:
+    """Encode a single file field as multipart/form-data using stdlib only."""
+    boundary = f"----SpiceRushBoundary{uuid.uuid4().hex}"
+    header = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
+        f"Content-Type: application/zip\r\n\r\n"
+    ).encode("utf-8")
+    footer = f"\r\n--{boundary}--\r\n".encode("utf-8")
+    return header + content + footer, f"multipart/form-data; boundary={boundary}"
+
+
+def upload_map_file(api: ApiClient, map_path: Path) -> int:
+    """Upload a map ZIP (or YAML dir) to POST /admin/map/upload and return its mapId.
+
+    If a map with the same name is already uploaded on this server, reuses its mapId.
+    """
+    raw, map_name = load_map_zip_bytes(map_path)
+    st_code, existing = api.request("GET", "/admin/maps", admin=True)
+    if st_code == 200 and isinstance(existing, list):
+        for m in existing:
+            if m.get("name") == map_name and "id" in m:
+                print(f"[map:{api.port}] Reusing existing map '{map_name}' (mapId={m['id']})", flush=True)
+                return int(m["id"])
+
+    filename = map_path.name if map_path.name.endswith(".zip") else f"{map_path.name}.zip"
+    body, content_type = encode_multipart_file("file", filename, raw)
+    url = f"{api.base_url}/admin/map/upload"
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "X-Admin-Secret": api.admin_secret,
+            "Content-Type": content_type,
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30.0) as resp:
+            parsed = json.loads(resp.read().decode("utf-8"))
+            map_id = int(parsed["mapId"])
+            print(f"[map:{api.port}] Uploaded '{map_name}' from {map_path.name} -> mapId={map_id}", flush=True)
+            return map_id
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"POST /admin/map/upload failed on {api.base_url}: HTTP {e.code} {err_body}") from e
 
 
 class ServerPool:
@@ -550,6 +642,7 @@ class ServerPool:
         *,
         auto_start: bool = True,
         server_jar: Path | None = None,
+        map_file: Path | None = None,
     ) -> None:
         self.repo_root = repo_root
         self.urls = build_server_urls(base_url, count)
@@ -557,6 +650,7 @@ class ServerPool:
         self.log_dir = log_dir
         self.auto_start = auto_start
         self.server_jar = server_jar
+        self.map_file = map_file
         self._procs: list[tuple[subprocess.Popen[Any], Any, Path, ApiClient]] = []
         self._queue: queue.Queue[ServerSlot] = queue.Queue()
 
@@ -604,7 +698,8 @@ class ServerPool:
 
         for api in apis:
             resolved = resolve_team_ids(api)
-            self._queue.put(ServerSlot(api=api, resolved_teams=resolved))
+            uploaded_map_id = upload_map_file(api, self.map_file) if self.map_file is not None else None
+            self._queue.put(ServerSlot(api=api, resolved_teams=resolved, map_id=uploaded_map_id))
 
     def acquire(self) -> ServerSlot:
         return self._queue.get()
@@ -1296,6 +1391,11 @@ def parse_args() -> argparse.Namespace:
         help="Auction strategy",
     )
     p.add_argument("--map-id", type=int, default=None, help="Optional mapId (default: Default map)")
+    p.add_argument(
+        "--map-file",
+        default="",
+        help="Optional path to a map ZIP (or YAML folder) to upload via POST /admin/map/upload",
+    )
     p.add_argument("--games", type=int, default=5, help="Games to run per matchup/strategy (default: 5)")
     p.add_argument(
         "--strategies",
@@ -1361,6 +1461,11 @@ def main() -> int:
     playbot_extra = shlex.split(args.playbot_args)
     spicebot_extra = shlex.split(args.spicebot_args)
     server_jar = Path(args.server_jar).resolve() if args.server_jar else None
+    map_file = (
+        (repo_root / args.map_file).resolve()
+        if args.map_file and not Path(args.map_file).is_absolute()
+        else (Path(args.map_file).resolve() if args.map_file else None)
+    )
 
     pool = ServerPool(
         repo_root=repo_root,
@@ -1370,6 +1475,7 @@ def main() -> int:
         log_dir=out_dir,
         auto_start=not args.no_start_server,
         server_jar=server_jar,
+        map_file=map_file,
     )
     pool.start()
 
@@ -1430,7 +1536,7 @@ def main() -> int:
                             auction_round_seconds=args.auction_round_seconds,
                             starting_balance=args.starting_balance,
                             auction_strategy=args.auction_strategy,
-                            map_id=args.map_id,
+                            map_id=slot.map_id if slot.map_id is not None else args.map_id,
                             game_timeout=args.game_timeout,
                             run_id=run_id,
                             game_index=g_idx,

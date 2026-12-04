@@ -1,0 +1,36 @@
+zones:
+  - name: Grand Oasis
+    population: 1200
+    stores:
+      - Grand Oasis Plaza
+      - Mirage Dome
+      - Palm Arcade
+      - Springhead Exchange
+      - Oasis Bridge
+  - name: Salt Terraces
+    population: 500
+    stores:
+      - Oasis Bridge
+      - Salt Terrace Hall
+      - Brine Market
+      - Crystal Stall
+  - name: North Ridge
+    population: 300
+    stores:
+      - Ridge Junction
+      - North Overlook
+      - Cairn Counter
+      - Shale Booth
+  - name: East Well
+    population: 200
+    stores:
+      - Ridge Junction
+      - East Well Post
+      - Cistern Shop
+      - Bucket Kiosk
+  - name: South Outpost
+    population: 120
+    stores:
+      - South Gate
+      - Tiny Caravan Stall
+      - Pocket Spice Booth

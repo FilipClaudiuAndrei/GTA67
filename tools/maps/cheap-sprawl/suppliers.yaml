@@ -1,0 +1,56 @@
+suppliers:
+  - name: Brine Skiffs
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 9
+    capacityPerTick: 320
+  - name: Pearl Barges
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 9
+    capacityPerTick: 340
+  - name: Tide Runners
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 10
+    capacityPerTick: 360
+  - name: Kelp Hauling
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 10
+    capacityPerTick: 380
+  - name: Coral Freight
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 11
+    capacityPerTick: 400
+  - name: Salt Sloops
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 11
+    capacityPerTick: 400
+  - name: Lagoon Co-op
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 11
+    capacityPerTick: 400
+  - name: Reef Carriers
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 12
+    capacityPerTick: 400
+  - name: Cove Clippers
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 12
+    capacityPerTick: 400
+  - name: Beacon Fleet
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 13
+    capacityPerTick: 400
+  - name: Atoll Express
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 13
+    capacityPerTick: 400
