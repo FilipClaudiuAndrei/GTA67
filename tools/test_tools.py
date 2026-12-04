@@ -255,5 +255,215 @@ class TestTuneLogic(unittest.TestCase):
             self.assertEqual(len(res3["league"]), 3)
 
 
+class TestAnalyze(unittest.TestCase):
+    def test_analyze_fake_run_and_truncated_last_lines(self) -> None:
+        import csv
+        import analyze  # noqa: PLC0415
+
+        space = {
+            "BidStep": {"min": 0.02, "max": 0.30, "default": 0.10, "type": "float"},
+            "Undercut": {"min": 0.00, "max": 0.15, "default": 0.05, "type": "float"},
+        }
+        # 6 candidates where higher BidStep strongly correlates with better (lower) rank
+        cand_params = {
+            "p1_c000": {"BidStep": 0.28, "Undercut": 0.05},
+            "p1_c001": {"BidStep": 0.24, "Undercut": 0.08},
+            "p1_c002": {"BidStep": 0.18, "Undercut": 0.02},
+            "p1_c003": {"BidStep": 0.14, "Undercut": 0.12},
+            "p1_c004": {"BidStep": 0.08, "Undercut": 0.04},
+            "p1_c005": {"BidStep": 0.03, "Undercut": 0.10},
+        }
+        cand_ranks = {
+            "p1_c000": (1, 900000),
+            "p1_c001": (2, 820000),
+            "p1_c002": (3, 740000),
+            "p1_c003": (4, 650000),
+            "p1_c004": (5, 500000),
+            "p1_c005": (6, 350000),
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td) / "fake_run"
+            out_dir = run_dir / "analysis"
+            cand_dir = run_dir / "candidates"
+            cand_dir.mkdir(parents=True)
+            space_path = Path(td) / "space.json"
+            space_path.write_text(json.dumps(space), encoding="utf-8")
+
+            for cid, pdict in cand_params.items():
+                (cand_dir / f"{cid}.json").write_text(json.dumps(pdict), encoding="utf-8")
+            # Half-written candidate file should be tolerated
+            (cand_dir / "p1_broken.json").write_text('{"BidStep": 0.1', encoding="utf-8")
+
+            results_lines: list[str] = []
+            scores_rows: list[list[object]] = []
+            ticks_rows: list[list[object]] = []
+
+            game_idx = 0
+            for cid, (c_rank, c_score) in cand_ranks.items():
+                for mix_name, phase in [("mix_a_naive", "phase1"), ("mix_b_sparring", "phase1")]:
+                    game_idx += 1
+                    matchup = f"{phase}:{mix_name}"
+                    rival_label = "playbot-fixed" if mix_name == "mix_a_naive" else "spicebot:persona=shark"
+                    rival_persona = "" if mix_name == "mix_a_naive" else "shark"
+                    rival_type = "playbot" if mix_name == "mix_a_naive" else "spicebot"
+                    rival_rank = 2 if c_rank == 1 else 1
+                    rival_score = 100000 if mix_name == "mix_a_naive" else 700000
+
+                    seats = [
+                        {
+                            "seat_index": 0,
+                            "team_name": "Team Alpha",
+                            "bot_label": f"cand:{cid}",
+                            "candidate_id": cid,
+                            "persona": "",
+                            "params_hash": f"h_{cid}",
+                            "rank": c_rank,
+                            "score": c_score,
+                            "balance": c_score,
+                            "owned_stores": 2 if cid != "p1_c005" else 0,
+                            "classification": "DNQ" if cid == "p1_c005" else "",
+                        },
+                        {
+                            "seat_index": 1,
+                            "team_name": "Team Beta",
+                            "bot_label": rival_label,
+                            "candidate_id": "",
+                            "persona": rival_persona,
+                            "params_hash": "hriv",
+                            "rank": rival_rank,
+                            "score": rival_score,
+                            "balance": rival_score,
+                            "owned_stores": 1,
+                            "classification": "",
+                        },
+                    ]
+                    rec = {
+                        "work_key": f"{phase}:{cid}:{mix_name}:s0",
+                        "phase": phase,
+                        "mix_name": mix_name,
+                        "focus_candidate_id": cid,
+                        "seats": seats,
+                    }
+                    results_lines.append(json.dumps(rec))
+
+                    for s in seats:
+                        bt = "spicebot" if s["candidate_id"] else rival_type
+                        bs = "C" if bt == "spicebot" else ""
+                        scores_rows.append([
+                            "fake_run", game_idx, game_idx, matchup, s["seat_index"], s["team_name"],
+                            bt, bs, s["persona"], s["params_hash"], s["rank"], s["score"], s["balance"],
+                            s["score"], 0, 0, s["owned_stores"], s["classification"], 2, 10.0,
+                        ])
+                        for tick in (1, 2):
+                            tscore = int(s["score"] * (0.5 * tick))
+                            ticks_rows.append([
+                                "fake_run", game_idx, game_idx, matchup, tick, "PLAYING",
+                                s["seat_index"], s["team_name"], bt, bs, tscore, tscore, tscore,
+                                s["owned_stores"], 3.0, 50.0, 0, s["classification"],
+                            ])
+
+            # Add one league game too
+            game_idx += 1
+            league_seats = [
+                {
+                    "seat_index": 0, "team_name": "Team Alpha", "bot_label": "cand:p1_c000",
+                    "candidate_id": "p1_c000", "persona": "", "params_hash": "h_p1_c000",
+                    "rank": 1, "score": 920000, "balance": 920000, "owned_stores": 2, "classification": "",
+                },
+                {
+                    "seat_index": 1, "team_name": "Team Beta", "bot_label": "spicebot:C",
+                    "candidate_id": "", "persona": "", "params_hash": "hdef",
+                    "rank": 2, "score": 800000, "balance": 800000, "owned_stores": 2, "classification": "",
+                },
+            ]
+            results_lines.append(json.dumps({
+                "work_key": "p2:r1:p1_c000:league_m1:s0",
+                "phase": "phase2",
+                "mix_name": "league_m1",
+                "focus_candidate_id": "p1_c000",
+                "seats": league_seats,
+            }))
+            for s in league_seats:
+                scores_rows.append([
+                    "fake_run", game_idx, game_idx, "phase2:league_m1", s["seat_index"], s["team_name"],
+                    "spicebot", "C", "", s["params_hash"], s["rank"], s["score"], s["balance"],
+                    s["score"], 0, 0, s["owned_stores"], "", 2, 10.0,
+                ])
+                for tick in (1, 2):
+                    tscore = int(s["score"] * (0.5 * tick))
+                    ticks_rows.append([
+                        "fake_run", game_idx, game_idx, "phase2:league_m1", tick, "PLAYING",
+                        s["seat_index"], s["team_name"], "spicebot", "C", tscore, tscore, tscore,
+                        s["owned_stores"], 3.0, 50.0, 0, "",
+                    ])
+
+            # Append half-written trailing lines to all 3 files to test live-run safety!
+            (run_dir / "results.jsonl").write_text(
+                "\n".join(results_lines) + '\n{"work_key": "truncated', encoding="utf-8"
+            )
+            with open(run_dir / "scores.csv", "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow(tournament.SCORES_HEADER)
+                w.writerows(scores_rows)
+                f.write("fake_run,999,999,phase1:mix_a_naive,0,Team Al")  # half-written
+            with open(run_dir / "ticks.csv", "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow(tournament.TICKS_HEADER)
+                w.writerows(ticks_rows)
+                f.write("fake_run,999,999,phase1:mix_a_naive,1,PLAY")  # half-written
+
+            analyze.analyze_run(run_dir=run_dir, out_dir=out_dir, space_path=space_path)
+
+            expected = [
+                "per_strategy.csv",
+                "per_strategy.md",
+                "per_mix.md",
+                "params_effect.md",
+                "timeline.csv",
+                "top.md",
+            ]
+            for name in expected:
+                self.assertTrue((out_dir / name).is_file(), f"missing {name}")
+
+            # Check per_strategy.csv content & DNQ rate for p1_c005
+            with open(out_dir / "per_strategy.csv", encoding="utf-8") as f:
+                rows = {r["bot_type"]: r for r in csv.DictReader(f)}
+            self.assertIn("cand:p1_c000", rows)
+            self.assertIn("playbot-fixed", rows)
+            self.assertIn("spicebot:persona=shark", rows)
+            self.assertIn("spicebot:C", rows)
+            self.assertEqual(int(rows["cand:p1_c000"]["games"]), 3)
+            self.assertAlmostEqual(float(rows["cand:p1_c000"]["mean_rank"]), 1.0)
+            self.assertAlmostEqual(float(rows["cand:p1_c000"]["win_rate"]), 1.0)
+            self.assertAlmostEqual(float(rows["cand:p1_c005"]["dnq_rate"]), 1.0)
+
+            # Check per_mix.md splits mixes
+            per_mix_md = (out_dir / "per_mix.md").read_text(encoding="utf-8")
+            self.assertIn("mix_a_naive", per_mix_md)
+            self.assertIn("mix_b_sparring", per_mix_md)
+            self.assertIn("league", per_mix_md)
+
+            # Check params_effect.md detects strong negative correlation for BidStep
+            pe_md = (out_dir / "params_effect.md").read_text(encoding="utf-8")
+            self.assertIn("BidStep", pe_md)
+            self.assertIn("Undercut", pe_md)
+            self.assertIn("-0.99", pe_md)  # BidStep ~ -1.00 correlation with rank
+
+            # Check timeline.csv has tick + top 5 candidates
+            with open(out_dir / "timeline.csv", encoding="utf-8") as f:
+                t_rows = list(csv.DictReader(f))
+            self.assertEqual(len(t_rows), 2)
+            self.assertIn("p1_c000", t_rows[0])
+            self.assertNotIn("p1_c005", t_rows[0])  # ranked 6th, outside top 5
+            self.assertAlmostEqual(float(t_rows[1]["p1_c000"]), (900000 + 900000 + 920000) / 3.0, delta=1.0)
+
+            # Check top.md lists params and stats
+            top_md = (out_dir / "top.md").read_text(encoding="utf-8")
+            self.assertIn("p1_c000", top_md)
+            self.assertIn("BidStep", top_md)
+            self.assertIn("0.28", top_md)
+
+
 if __name__ == "__main__":
     unittest.main()
