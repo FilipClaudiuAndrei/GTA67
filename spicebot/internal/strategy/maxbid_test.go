@@ -1,6 +1,7 @@
 package strategy
 
 import (
+	"math"
 	"testing"
 
 	"github.com/hackathon/playbot/internal/client"
@@ -178,5 +179,75 @@ func TestMaxBidShelfCapacityCap(t *testing.T) {
 	maxTinyVal := int64(s.cfg.P.ValueCap * float64(tinyEv.ShelfCapacity) * (e.pStar - e.cEff) * float64(s.cfg.PlayingTicks-2))
 	if tinyBid > maxTinyVal {
 		t.Errorf("tinyBid=%d exceeds shelf-capped ValueCap*value=%d", tinyBid, maxTinyVal)
+	}
+}
+
+// Fix 3: Zero population (and zero reservation price) must never produce NaN or Inf.
+func TestZeroPopulationNoNaNOrInf(t *testing.T) {
+	sups := []client.Supplier{
+		{Id: 1, Name: "Base Spice", PricePerUnit: 22, CapacityPerTick: 1000},
+	}
+	world := &client.WorldState{
+		Phase: "AUCTION",
+		AuctionSettings: client.AuctionSettings{
+			StartingBalance:  100_000,
+			MaxStoresPerTeam: 2,
+			MinBid:           1,
+			MaxBid:           100_000,
+		},
+		TeamDisplayNames: map[string]string{
+			"Team Alpha": "Team Alpha",
+			"Team Beta":  "Team Beta",
+		},
+		Stores: []client.WorldStore{
+			{Id: 1, Name: "Ghost1"},
+			{Id: 2, Name: "Ghost2"},
+			{Id: 3, Name: "Ghost3"},
+		},
+		Zones: []client.WorldZone{
+			{Id: 1, Name: "Empty1", Population: 0},
+			{Id: 2, Name: "Empty2", Population: 0},
+		},
+	}
+	snap := game.Snapshot{
+		TeamName:  "Team Alpha",
+		Balance:   100_000,
+		Suppliers: sups,
+		StoreZones: map[string][]string{
+			"Ghost1": {"Empty1"},
+			"Ghost2": {"Empty2"},
+		},
+		RoundWinners: map[string]string{},
+		Zones: []client.ZoneStat{
+			{ZoneId: 1, ZoneName: "Empty1", Population: 0, Stores: []client.StoreStat{{StoreId: 1, StoreName: "Ghost1", Rating: 1.0, OwnerTeam: "Team Alpha"}}},
+		},
+	}
+	ev := &client.AuctionEvent{
+		RoundId:       1,
+		StoreName:     "Ghost1",
+		ShelfCapacity: 200,
+		Status:        "OPEN",
+		ZoneNames:     []string{"Empty1"},
+	}
+
+	for _, style := range []string{"A", "B", "C"} {
+		s := newTestSpice(style, 100_000, world, sups)
+		bf, _ := s.maxBidFloat(snap, ev)
+		if math.IsNaN(bf) || math.IsInf(bf, 0) {
+			t.Errorf("style %s: zero-pop maxBidFloat = %v, want finite", style, bf)
+		}
+		bid := s.maxBid(snap, ev)
+		if bid < 0 {
+			t.Errorf("style %s: zero-pop maxBid returned negative %d", style, bid)
+		}
+		cust, _ := s.customers(snap, client.StoreState{StoreId: 1, StoreName: "Ghost1"})
+		if math.IsNaN(cust) || math.IsInf(cust, 0) {
+			t.Errorf("style %s: zero-pop customers returned %v", style, cust)
+		}
+		// Zero-price supplier guard in computeEcon (avoids 0/0 in pStar/R).
+		eZero := s.computeEcon([]client.Supplier{{Id: 1, PricePerUnit: 0}}, 6, 60)
+		if math.IsNaN(eZero.unitsPC) || math.IsInf(eZero.unitsPC, 0) {
+			t.Errorf("style %s: zero-price computeEcon.unitsPC = %v, want finite", style, eZero.unitsPC)
+		}
 	}
 }

@@ -129,7 +129,9 @@ func (s *SpiceStrategy) computeEcon(sups []client.Supplier, D int, T int64) econ
 	e.D, e.T = D, T
 	e.cEff = e.cMin * costFactor(D, s.cfg.CancelPenalty, s.cfg.P.CancelAndRoll)
 	e.pStar = (e.R + e.cEff) / 2
-	e.unitsPC = s.cfg.DemandPerCust * math.Max(0, 1-e.pStar/e.R)
+	if e.R > 0 {
+		e.unitsPC = s.cfg.DemandPerCust * math.Max(0, 1-e.pStar/e.R)
+	}
 	return e
 }
 
@@ -268,9 +270,27 @@ func (s *SpiceStrategy) maybeBid(ctx context.Context, snap game.Snapshot, a *cli
 
 // maxBid computes our ceiling for this round (doc 2.3-2.6).
 func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64 {
+	bid, set := s.maxBidFloat(snap, a)
+	if math.IsNaN(bid) || math.IsInf(bid, 0) || bid <= 0 {
+		return 0
+	}
+	out := int64(bid)
+	if set.MaxBid > 0 && out > set.MaxBid {
+		out = set.MaxBid
+	}
+	if out < set.MinBid {
+		return 0
+	}
+	return out
+}
+
+func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) (float64, client.AuctionSettings) {
 	s.mu.Lock()
 	w, bal := s.world, s.balance
 	s.mu.Unlock()
+	if w == nil {
+		return 0, client.AuctionSettings{}
+	}
 	set := w.AuctionSettings
 	capStores := set.MaxStoresPerTeam
 	if capStores <= 0 {
@@ -292,7 +312,7 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 	}
 	slotsLeft := capStores - wins[snap.TeamName] - leadingElsewhere
 	if slotsLeft <= 0 {
-		return 0
+		return 0, set
 	}
 
 	nTeams := 0
@@ -303,7 +323,7 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 	}
 	nStores := len(w.Stores)
 	if nTeams == 0 || nStores == 0 {
-		return 0
+		return 0, set
 	}
 	ownable := math.Min(float64(nStores), float64(nTeams*capStores))
 	fOwn := ownable / float64(nStores)
@@ -388,12 +408,14 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 		}
 	}
 	if budget <= 0 {
-		return 0
+		return 0, set
 	}
 	perSlot := budget / float64(slotsLeft)
-	rel := cust / avgCust
+	rel := 0.0
 	if uAvg > 0 {
 		rel = uStore / uAvg
+	} else if avgCust > 0 {
+		rel = cust / avgCust
 	}
 
 	var q float64
@@ -446,14 +468,7 @@ func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64
 	}
 	value := uStore * (e.pStar - e.cEff) * math.Max(0, float64(T-2))
 	bid = math.Min(bid, s.cfg.P.ValueCap*value)
-	out := int64(bid)
-	if set.MaxBid > 0 && out > set.MaxBid {
-		out = set.MaxBid
-	}
-	if out < set.MinBid {
-		return 0
-	}
-	return out
+	return bid, set
 }
 
 // ---------------------------------------------------------------- playing
@@ -586,7 +601,10 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 		if s.cfg.P.PriceAtCost {
 			p = e.cEff * 1.02 // sparring warrior
 		}
-		forecast := maxDemand * math.Max(0, 1-p/e.R)
+		forecast := 0.0
+		if e.R > 0 {
+			forecast = maxDemand * math.Max(0, 1-p/e.R)
+		}
 		var price int64
 		switch {
 		case avail == 0:
