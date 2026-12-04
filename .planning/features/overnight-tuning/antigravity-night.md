@@ -45,3 +45,44 @@ No crashes occurred on the 3 test maps, but code inspection of `spicebot/interna
 3. **Zero-population map guard + existing `s.world` race (`spice.go:353, 368` and `180, 199, 209`):**
    - `rel := cust / avgCust` (`L368`) divides by zero (`NaN`/`+Inf`) if `totalPop == 0`; guard `if avgCust > 0`.
    - `auctionLoop` (`L180`) and `setOpeningPrices` (`L209`) read `s.world` without `s.mu` while `refreshWorld` (`L199`) writes it under `s.mu` (already noted in `handoff.md`).
+
+## 4. `--memory` 3-game A/B test (post-fix verification)
+
+Setup: Default map, 60 ticks × 500 ms, 2s auction rounds, starting balance 100,000, fixed seats so memory tracks the same rivals across games:
+- `Team Alpha` = `spicebot:C` (passed `--memory mem.json` in the WITH series, omitted in the WITHOUT series)
+- `Team Beta` = `shark`, `Team Gamma` = `sniper`, `Team Delta` = `hoarder`, `Team Epsilon` = `warrior`
+- `Team Zeta`, `Team Eta`, `Team Theta` = `playbot-fixed` (×3)
+
+Log check on `Team Alpha` (WITH series): `memory: loaded teams=0` → `saved teams=7` (G1), `loaded teams=7` → `saved teams=7` (G2 & G3), zero errors, zero `"unknown"` labels in any snapshot.
+
+### Rival labels in `mem.json` after each game
+
+| Team | Actual Bot | After Game 1 (`E` / `L` / `J` / `Won`) | After Game 2 (`E` / `L` / `J` / `Won`) | After Game 3 (`E` / `L` / `J` / `Won`) |
+|---|---|---|---|---|
+| Team Beta | `shark` | **`shark`** (`1.00 / 0.50 / 0.54 / 2`) | **`shark`** (`1.00 / 0.36 / 0.61 / 4`) | **`shark`** (`1.00 / 0.31 / 0.63 / 6`) |
+| Team Gamma | `sniper` | `normal` (`0.00 / 0.67 / 0.72 / 2`) | `normal` (`0.00 / 0.63 / 0.65 / 4`) | `normal` (`0.00 / 0.64 / 0.65 / 6`) |
+| Team Delta | `hoarder` | `normal` (`0.00 / 0.67 / 0.56 / 2`) | `normal` (`0.00 / 0.62 / 0.54 / 4`) | `normal` (`0.00 / 0.58 / 0.58 / 6`) |
+| Team Epsilon | `warrior` | `normal` (`0.00 / 0.33 / 0.65 / 2`) | `normal` (`0.00 / 0.50 / 0.72 / 4`) | `normal` (`0.00 / 0.50 / 0.64 / 6`) |
+| Team Zeta | `playbot-fixed` | `shark` (`0.60 / 0.00 / 0.80 / 1`) | `normal` (`0.40 / 0.10 / 0.70 / 2`) | `normal` (`0.47 / 0.13 / 0.72 / 3`) |
+| Team Eta | `playbot-fixed` | `shark` (`0.60 / 0.00 / 0.80 / 1`) | `shark` (`0.80 / 0.00 / 0.90 / 2`) | `shark` (`0.80 / 0.00 / 0.90 / 3`) |
+| Team Theta | `playbot-fixed` | `sniper` (`0.00 / 1.00 / 0.50 / 1`) | `normal` (`0.30 / 0.60 / 0.53 / 2`) | `normal` (`0.33 / 0.40 / 0.58 / 3`) |
+
+*(Columns show `EarlyFrac / LateFrac / MeanJump / StoresWon`; `Games` incremented cleanly `1 → 2 → 3` for all 7 teams.)*
+
+### `spicebot:C` (`Team Alpha`) rank and score: with vs without `--memory`
+
+| Game | With `--memory mem.json` (Rank / Score / Stores) | Without `--memory` (Rank / Score / Stores) | Score Diff (With − Without) |
+|---|---:|---:|---:|
+| Game 1 *(cold start, `teams=0`)* | **#1** / 372,601 (2) | **#1** / 305,233 (2) | +67,368 |
+| Game 2 *(loaded 7 teams)* | **#2** / 297,432 (2) | **#2** / 286,605 (2) | +10,827 |
+| Game 3 *(loaded 7 teams)* | **#2** / 250,479 (2) | **#2** / 271,548 (2) | −21,069 |
+| **All 3 games mean** | **1.67** / **306,837** | **1.67** / **287,795** | **+19,042 (+6.6%)** |
+| **Games 2–3 mean *(memory active)*** | **2.00** / **273,956** | **2.00** / **279,077** | **−5,121 (−1.8%)** |
+
+### Takeaways from the A/B test
+
+1. **Bug fix confirmed:** No rival ever gets stuck as `"unknown"` across games; `mem.json` loads, merges, recomputes labels, and saves cleanly every game.
+2. **Score & rank impact (small sample):** Ranks were identical (`#1, #2, #2` in both series, mean `1.67`). Overall mean score was +19k higher with `--memory`, but most of that came from cold-start Game 1 variance; on Games 2–3 where memory was active, mean score was essentially tied (`273,956` vs `279,077`, `−1.8%`, well inside normal ±40k game noise).
+3. **Two classifier quirks surfaced for future tuning (`profiler.go`):**
+   - **`sniper` (`Team Gamma`) narrowly missed the `sniper` cutoff:** `EarlyFrac = 0.00`, `LateFrac = 0.64–0.67` vs the `>= 0.70` threshold (on 2s rounds some bids land slightly before the final 25% window). Note `spice.go:402` currently only acts on `label == "shark"`, so this didn't hurt play yet.
+   - **False-positive `shark` on `playbot-fixed` (`Team Eta`):** `playbot-fixed` drops tiny early bids (`firstFrac > 0.5`), giving `EarlyFrac = 0.80` → `shark` even though its bids are cheap. Adding a bid-size gate (e.g. `PaidVsValue` or jump/amount check) would stop passive cheap bidders from being counted as sharks in `storeFactor`.
