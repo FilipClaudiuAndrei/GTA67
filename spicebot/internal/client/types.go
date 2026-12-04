@@ -23,12 +23,12 @@ type LeaderboardEntry struct {
 
 // AuctionEvent is broadcast when an auction round is open or closes.
 type AuctionEvent struct {
-	RoundId        int64  `json:"roundId"`
-	StoreName      string `json:"storeName"`
-	ShelfCapacity  int    `json:"shelfCapacity"`
-	CurrentHighBid int64  `json:"currentHighBid"`
-	CurrentLeader  string `json:"currentLeader"`
-	EndsAtEpochMs  int64  `json:"endsAtEpochMs"`
+	RoundId        int64    `json:"roundId"`
+	StoreName      string   `json:"storeName"`
+	ShelfCapacity  int      `json:"shelfCapacity"`
+	CurrentHighBid int64    `json:"currentHighBid"`
+	CurrentLeader  string   `json:"currentLeader"`
+	EndsAtEpochMs  int64    `json:"endsAtEpochMs"`
 	Restricted     bool     `json:"restricted"`
 	Status         string   `json:"status"` // "OPEN" or "CLOSED"
 	ZoneNames      []string `json:"zoneNames"`
@@ -174,10 +174,10 @@ type WorldZone struct {
 
 // WorldState is the full GET /game/state response the spice strategy uses.
 type WorldState struct {
-	Phase             string            `json:"phase"`
-	Tick              int64             `json:"tick"`
-	AuctionSettings   AuctionSettings   `json:"auctionSettings"`
-	TeamDisplayNames  map[string]string `json:"teamDisplayNames"`
-	Stores            []WorldStore      `json:"stores"`
-	Zones             []WorldZone       `json:"zones"`
+	Phase            string            `json:"phase"`
+	Tick             int64             `json:"tick"`
+	AuctionSettings  AuctionSettings   `json:"auctionSettings"`
+	TeamDisplayNames map[string]string `json:"teamDisplayNames"`
+	Stores           []WorldStore      `json:"stores"`
+	Zones            []WorldZone       `json:"zones"`
 }

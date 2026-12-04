@@ -3,6 +3,7 @@
 #
 # Usage (from the spicebot folder, in WSL):
 #   scripts/run-local-game.sh [seat strategies...]
+#   seat = A|B|C|naive, a sparring persona (shark|sniper|hoarder|warrior), or a params file (*.json)
 #   e.g. scripts/run-local-game.sh A B C naive naive naive naive naive
 #
 # Settings come from environment variables, so short games are easy:
@@ -15,7 +16,7 @@
 #   AUCTION_SEC  seconds per auction round       (default 3)
 #   BALANCE      starting balance                (default 100000)
 #   LABEL        name of the logs folder         (default a timestamp)
-#   EXTRA_ARGS   extra flags for every spicebot  (e.g. "--snipe-ms 1500")
+#   EXTRA_ARGS   extra flags for every spicebot  (e.g. "--snipe-frac 0.3")
 #
 # Seats without a strategy get "naive". Logs go to logs/<LABEL>/.
 # The team keys are the local test keys from the game-server README.
@@ -56,6 +57,12 @@ for i in "${!SEATS[@]}"; do
   log="logs/$LABEL/seat$i-$st.log"
   if [ "$st" = naive ]; then
     bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy naive > "$log" 2>&1 &
+  elif [[ "$st" =~ ^(shark|sniper|hoarder|warrior)$ ]]; then
+    # shellcheck disable=SC2086
+    bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --persona "$st" --playing-ticks "$TICKS" $EXTRA_ARGS > "$log" 2>&1 &
+  elif [[ "$st" == *.json ]]; then
+    # shellcheck disable=SC2086
+    bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --params "$st" --playing-ticks "$TICKS" $EXTRA_ARGS > "$log" 2>&1 &
   else
     # shellcheck disable=SC2086
     bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy "$st" --playing-ticks "$TICKS" $EXTRA_ARGS > "$log" 2>&1 &

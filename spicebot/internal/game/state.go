@@ -8,6 +8,7 @@ package game
 
 import (
 	"sync"
+	"time"
 
 	"github.com/hackathon/playbot/internal/client"
 )
@@ -19,9 +20,9 @@ type State struct {
 
 	Phase          string
 	Tick           int64
-	Balance        int64                       // from leaderboard in TickEvent, matched by team name
-	MyStores       []client.StoreState         // from MarketEvent — only this team's stores
-	Contracts      []client.ContractState      // from ContractsEvent — only this team's contracts
+	Balance        int64                  // from leaderboard in TickEvent, matched by team name
+	MyStores       []client.StoreState    // from MarketEvent — only this team's stores
+	Contracts      []client.ContractState // from ContractsEvent — only this team's contracts
 	Leaderboard    []client.LeaderboardEntry
 	ActiveAuctions map[int64]*client.AuctionEvent // keyed by roundId; nil entry = round closed
 	Suppliers      []client.Supplier              // set once at startup, never changes
@@ -33,6 +34,10 @@ type State struct {
 	StoreZones   map[string][]string // store name -> zone names, learned from auction events
 	RoundWinners map[string]string   // store name -> leader when its round closed ("" = no bids)
 	OpenSeen     map[string]bool     // store names whose round has been seen
+
+	// Optional hooks for the opponent profiler; called on the SSE goroutine.
+	OnBid    func(team string, round, amount, prevHigh, msLeft int64)
+	OnClosed func(round int64, winner string)
 }
 
 // New creates a State pre-populated with the static supplier list and team name.
@@ -78,6 +83,17 @@ func (s *State) Apply(ev client.Event) {
 			s.StoreZones[a.StoreName] = a.ZoneNames
 		}
 		s.OpenSeen[a.StoreName] = true
+		if old := s.ActiveAuctions[a.RoundId]; s.OnBid != nil && a.CurrentLeader != "" &&
+			(old == nil || a.CurrentHighBid > old.CurrentHighBid) {
+			prev := int64(0)
+			if old != nil {
+				prev = old.CurrentHighBid
+			}
+			s.OnBid(a.CurrentLeader, a.RoundId, a.CurrentHighBid, prev, a.EndsAtEpochMs-time.Now().UnixMilli())
+		}
+		if a.Status == "CLOSED" && s.OnClosed != nil {
+			s.OnClosed(a.RoundId, a.CurrentLeader)
+		}
 		if a.Status == "CLOSED" {
 			s.RoundWinners[a.StoreName] = a.CurrentLeader
 			// FIX: count a store as won only when its round closes with us as

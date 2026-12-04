@@ -55,6 +55,7 @@ func New(cfg Config, c *client.Client, s *game.State) *NaiveStrategy {
 		pricedSlots:   make(map[string]bool),
 	}
 }
+
 // OnTick is called once per game tick. It reads the current game state,
 // decides what to do, and fires the appropriate REST calls.
 func (n *NaiveStrategy) OnTick(ctx context.Context) {

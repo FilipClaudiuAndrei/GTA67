@@ -14,6 +14,7 @@ import (
 
 	"github.com/hackathon/playbot/internal/client"
 	"github.com/hackathon/playbot/internal/game"
+	"github.com/hackathon/playbot/internal/params"
 	"github.com/hackathon/playbot/internal/strategy"
 )
 
@@ -40,11 +41,14 @@ func main() {
 	cancelPenalty := flag.Float64("cancel-penalty", 0.2, "Server contract cancel penalty fraction")
 	undercut      := flag.Float64("undercut", 0.05, "Style C: fraction below the profit price in shared zones")
 	chunkQty      := flag.Int("chunk-qty", 50, "Max units per tick in one contract (bigger orders are split)")
-	snipeMs       := flag.Int64("snipe-ms", 2000, "Start bidding this many ms before a round closes")
+	snipeFrac     := flag.Float64("snipe-frac", 0.5, "Start bidding in the last fraction of each auction round")
 	endgameTicks  := flag.Int64("endgame-ticks", 3, "Last N ticks use clear-out pricing")
 	initDur       := flag.Int("init-duration", 5, "Contract length used to size the cash kept for stock during the auction")
 	cashForStock  := flag.Float64("cash-for-stock", 0.6, "Max fraction of cash one tick of ordering may prepay")
 	cancelRoll    := flag.Bool("cancel-and-roll", true, "Cancel ACTIVE contracts right after their second-to-last delivery")
+	persona       := flag.String("persona", "", "Sparring opponent for local tests: shark, sniper, hoarder, warrior (never in the competition)")
+	memoryPath    := flag.String("memory", "", "JSON file with team profiles kept between games (created if missing)")
+	paramsPath    := flag.String("params", "", "JSON file with tuned Params (keys as in internal/params); explicit flags above still win")
 
 	flag.Parse()
 
@@ -119,11 +123,41 @@ func main() {
 	case "naive":
 		strat = strategy.New(cfg, c, gameState)
 	case "A", "B", "C":
+		tuned := params.Default()
+		if *paramsPath != "" {
+			if tuned, err = params.Load(*paramsPath); err != nil {
+				slog.Error("bad --params file", "err", err)
+				os.Exit(1)
+			}
+		}
+		if err := tuned.ApplyPersona(*persona); err != nil {
+			slog.Error("bad --persona", "err", err)
+			os.Exit(1)
+		}
+		// Flags given explicitly on the command line override the params file.
+		flag.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "undercut":
+				tuned.Undercut = *undercut
+			case "chunk-qty":
+				tuned.ChunkQty = *chunkQty
+			case "snipe-frac":
+				tuned.SnipeFrac = *snipeFrac
+			case "endgame-ticks":
+				tuned.EndgameTicks = *endgameTicks
+			case "init-duration":
+				tuned.InitDuration = *initDur
+			case "cash-for-stock":
+				tuned.CashForStock = *cashForStock
+			case "cancel-and-roll":
+				tuned.CancelAndRoll = *cancelRoll
+			}
+		})
+		slog.Info("params", "hash", tuned.Hash(), "file", *paramsPath, "persona", *persona)
 		sp := strategy.NewSpice(strategy.SpiceConfig{
 			Style: *strategyName, ElasticityK: *elasticityK, DemandPerCust: *demandPerCust,
 			PlayingTicks: *playingTicks, ExpectedTicks: *expectedTicks, DurationFraction: *durFraction,
-			CancelPenalty: *cancelPenalty, Undercut: *undercut, ChunkQty: *chunkQty, SnipeMs: *snipeMs,
-			EndgameTicks: *endgameTicks, InitDuration: *initDur, CashForStock: *cashForStock, CancelAndRoll: *cancelRoll,
+			CancelPenalty: *cancelPenalty, P: tuned, MemoryPath: *memoryPath,
 		}, c, gameState, me.Balance)
 		sp.Start(ctx)
 		strat = sp
