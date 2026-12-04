@@ -124,3 +124,50 @@ Command: `go vet ./... && go test -count=1 -race ./...` in `spicebot/`
 1. **Medium-shelf `reserve` nuance in `maxBid`:** Capping `uStore` by `ShelfCapacity` fixes tiny-shelf overvaluation (`Shelf = 20` vs `600`) completely, but for a *medium-capped* shelf that is still above `uAvg` (e.g. `Shelf = 80` in a huge zone where `uStore > uAvg`), `wc(uStore)` is smaller than for an uncapped store, so `budget * BudgetCap` can still be slightly higher for `Shelf = 80` than for `Shelf = 600` when cash is tight. We intentionally kept `reserve` untouched for uncapped stores so Default-map behavior stays aligned with the overnight `tune.py` run.
 2. **Sniper vs hoarder margin on 2s rounds (`0.633` vs `0.619`):** The gap is narrow on 2s rounds purely because `snipeWindow` floors at `950 ms` (`47.5%` of a 2s round), and in G1 alone `hoarder` tied `sniper` at `0.667` before separating in G2–G3. On 10s–30s competition rounds the gap widens substantially, and note `spice.go` currently only uses `"shark"` in `storeFactor` (not `"sniper"` yet).
 3. **No live-game run yet:** Intentionally skipped running live games/servers while `tools/tune.py` is active on this machine; worth a quick live smoke test once overnight tuning finishes.
+
+## 6. Night task 3 (analyzer, competition launcher, rival price hedge)
+
+All 3 parts completed strictly TDD, Go & Python stdlib only, zero game servers / bots / tuning files started or modified while `tools/tune.py` runs.
+
+### What changed & commit IDs (`spicebot-local`, local only)
+
+1. **Part 1 (`35c84d8`) — Results analyzer (`tools/analyze.py`, `tools/test_tools.py`):**
+   - CLI: `python3 tools/analyze.py --run tools/results/night1 --out tools/results/night1/analysis` (read-only on run files; tolerates half-written trailing lines in `results.jsonl`, `scores.csv`, `ticks.csv`, and `candidates/*.json` while `tune.py` runs).
+   - Writes `per_strategy.csv`, `per_strategy.md`, `per_mix.md` (`mix_a_naive`..`mix_d_aggro`, `league`, `final`), `params_effect.md` (Pearson `r` vs mean rank + low/mid/high tercile mean rank for every param in `space.json`), `timeline.csv` (top-5 candidates mean score by tick), and `top.md` (top-10 candidates with full stats & all params).
+   - Ran live (read-only) on `tools/results/night1` → analyzed **40** completed games, **16** bot types, **10** candidates, **40/40** candidate seats matched to `ticks.csv` (200 ticks written to `timeline.csv`). Early signal in `params_effect.md`: `SharkAvoid` (`r = +0.877`), `PriceStep` (`r = +0.773`), `Picky` (`r = +0.572`), `TargetBuffer` (`r = +0.545`).
+2. **Part 2 (`035ee0f`) — Competition launcher (`spicebot/scripts/compete.sh`, `spicebot/scripts/compete_test.sh`):**
+   - Bash script for WSL (`chmod +x`): `scripts/compete.sh --server URL --api-key KEY [--params FILE] [--memory FILE] [--strategy A|B|C]`.
+   - Builds `bin/spicebot` if missing or older than Go sources.
+   - Preflight calls `GET /teams/me`, `GET /game/state`, `GET /suppliers` with `X-Api-Key`, prints map/settings summary (stores, zones/pop, suppliers/prices, playingTicks, auctionRoundSeconds, maxStoresPerTeam, team name/balance), and exits non-zero with a clear error if the key is rejected (`401`/`403`) or server is unreachable.
+   - Runs bot with timestamped log in `logs/spicebot_YYYYMMDD_HHMMSS.log`, captures real bot exit code via `PIPESTATUS[0]`, auto-restarts up to 5 times (3s apart) with identical flags if the bot exits before `FINISHED`, and prints the final score line (from log or `GET /leaderboard`).
+3. **Part 3 (`5395a64`) — Rival price hedge (`spicebot/internal/client/types.go`, `spicebot/internal/strategy/spice.go`, `zoneprice_test.go`):**
+   - Verified in `game-server/.../GameController.java:103-121`: `GET /game/state` returns `"pricing": null` on rival stores when `publicStoreVisibility` is OFF, and `"pricing": [{"productCategory","qualityTier","price"}]` when ON.
+   - Added 1 field `Pricing []PricingRequest` to `client.WorldStore`, plus `readZonePrice` / `hasRivalPricing` / `rivalZoneAvgPrice` in `spice.go`.
+   - Checks visibility once at start of `PLAYING`; when OFF, never polls `GetWorld` during `PLAYING` and executes the exact existing `priceMult` rating-inferred reader. When ON, refreshes `GetWorld` every 2 ticks, computes mean valid rival price in shared zones (ignoring sentinel `>= e.R` out-of-stock prices), and prices at `min(baseP, max(rivalAvg*(1-Undercut), cEff*(1+MinMargin)))`.
+
+### Test results
+
+- `python3 -m unittest -v tools/test_tools.py` → **9/9 PASS** (includes fake run with truncated trailing lines in `results.jsonl`, `scores.csv`, `ticks.csv`, and `candidates/`).
+- `bash spicebot/scripts/compete_test.sh` → **21/21 PASS** (arg validation, build missing/fresh/stale, 2-crash recovery keeping flags + timestamped log + final score, max-5-restart cap + real exit code capture).
+- `go vet ./... && go test -count=1 -race ./...` in `spicebot/` → **PASS** (`internal/learn`, `internal/params`, `internal/strategy`; zero races, including visibility OFF & ON unit tests).
+
+### `tools/results/night1/analysis/per_strategy.md` (snapshot at 40 games)
+
+| Bot Type | Games | Mean Rank | Median Rank | Win Rate | Top-3 Rate | Mean Score | Std Score | DNQ Rate | Mean Stores |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `cand:p1_c007` | 4 | 1.75 | 1.5 | 50.0% | 100.0% | 891,398 | 203,866 | 0.0% | 2.00 |
+| `cand:p1_c002` | 4 | 2.50 | 1.0 | 75.0% | 75.0% | 1,015,555 | 401,066 | 0.0% | 2.00 |
+| `cand:p1_c001` | 4 | 2.50 | 2.5 | 25.0% | 75.0% | 965,479 | 416,686 | 0.0% | 2.00 |
+| `cand:p1_c000` | 4 | 2.50 | 1.5 | 50.0% | 75.0% | 847,642 | 174,891 | 0.0% | 2.00 |
+| `cand:p1_c004` | 4 | 3.00 | 3.0 | 50.0% | 50.0% | 1,090,149 | 581,648 | 0.0% | 2.00 |
+| `spicebot:persona=shark` | 40 | 3.25 | 3.0 | 12.5% | 57.5% | 642,715 | 154,088 | 0.0% | 2.00 |
+| `spicebot:persona=sniper` | 20 | 3.30 | 3.5 | 20.0% | 50.0% | 734,745 | 207,162 | 0.0% | 2.00 |
+| `cand:p1_c006` | 4 | 3.75 | 4.0 | 25.0% | 50.0% | 537,977 | 69,326 | 0.0% | 2.00 |
+| `cand:p1_c005` | 4 | 4.00 | 4.5 | 25.0% | 25.0% | 834,786 | 552,440 | 0.0% | 2.00 |
+| `cand:p1_c009` | 4 | 4.00 | 4.5 | 25.0% | 25.0% | 820,737 | 532,972 | 0.0% | 2.00 |
+| `spicebot:C` | 100 | 4.04 | 4.0 | 16.0% | 45.0% | 734,789 | 225,201 | 0.0% | 2.00 |
+| `cand:p1_c008` | 4 | 4.25 | 4.0 | 25.0% | 50.0% | 662,634 | 138,282 | 0.0% | 2.00 |
+| `cand:p1_c003` | 4 | 4.25 | 5.0 | 25.0% | 25.0% | 495,429 | 55,278 | 0.0% | 2.00 |
+| `playbot-fixed` | 70 | 4.47 | 5.0 | 0.0% | 44.3% | 108,269 | 1,194 | 0.0% | 1.00 |
+| `spicebot:persona=hoarder` | 20 | 6.70 | 7.0 | 0.0% | 0.0% | 123,059 | 62,117 | 0.0% | 2.00 |
+| `spicebot:persona=warrior` | 30 | 7.53 | 8.0 | 0.0% | 0.0% | 31,943 | 37,651 | 0.0% | 2.00 |
