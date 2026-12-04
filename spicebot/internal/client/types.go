@@ -159,10 +159,11 @@ type AuctionSettings struct {
 
 // WorldStore is one store in GET /game/state.
 type WorldStore struct {
-	Id     int64   `json:"id"`
-	Name   string  `json:"name"`
-	Rating float64 `json:"rating"`
-	Owner  string  `json:"owner"`
+	Id      int64            `json:"id"`
+	Name    string           `json:"name"`
+	Rating  float64          `json:"rating"`
+	Owner   string           `json:"owner"`
+	Pricing []PricingRequest `json:"pricing"` // non-nil for rivals only when publicStoreVisibility is ON
 }
 
 // WorldZone is one zone in GET /game/state (no store membership there).

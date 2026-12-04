@@ -69,8 +69,10 @@ type SpiceStrategy struct {
 	prevTick   map[int64]int64
 	priorD     float64 // demand constants we started with (flags)
 	priorK     float64
-	mem        map[string]learn.TeamProfile // profiles from earlier games
-	memSaved   bool
+	mem                map[string]learn.TeamProfile // profiles from earlier games
+	memSaved           bool
+	rivalVisChecked    bool
+	rivalPricesVisible bool
 }
 
 // NewSpice creates the strategy.
@@ -516,6 +518,15 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 		s.probeDuration(ctx, snap, sups)
 	}
 	s.saveMemory(snap)
+	if !s.rivalVisChecked {
+		s.rivalVisChecked = true
+		if s.client != nil {
+			s.refreshWorld(ctx)
+		}
+		s.rivalPricesVisible = hasRivalPricing(s.getWorld(), snap.TeamName)
+	} else if s.rivalPricesVisible && snap.Tick%2 == 0 && s.client != nil {
+		s.refreshWorld(ctx)
+	}
 	if d, k, ok := s.est.Estimate(); ok {
 		s.cfg.DemandPerCust = adoptDemand(s.priorD, s.cfg.DemandPerCust, d, ok, s.cfg.P)
 		s.cfg.ElasticityK = adoptDemand(s.priorK, s.cfg.ElasticityK, k, ok, s.cfg.P)
@@ -602,17 +613,7 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 		if s.cfg.Style == "C" && shared {
 			p = e.pStar * (1 - s.cfg.P.Undercut)
 		}
-		if prev, ok := s.prevRating[st.StoreId]; ok {
-			m, seen := s.mult[st.StoreId]
-			if !seen {
-				m = 1
-			}
-			s.mult[st.StoreId] = priceMult(m, prev, st.Rating, inv > 0, shared, s.cfg.P)
-		}
-		s.prevRating[st.StoreId] = st.Rating
-		if m, ok := s.mult[st.StoreId]; ok {
-			p = math.Max(p*m, e.cEff*(1+s.cfg.P.MinMargin))
-		}
+		p = s.readZonePrice(snap, st, p, e.cEff, e.R, inv > 0, shared)
 		if s.cfg.P.PriceAtCost {
 			p = e.cEff * 1.02 // sparring warrior
 		}
@@ -898,6 +899,91 @@ func priceMult(m, prevRating, rating float64, inStock, shared bool, p params.Par
 		m *= 1 + p.PriceStep
 	}
 	return math.Max(p.MinPriceMult, math.Min(1, m))
+}
+
+// readZonePrice adjusts baseP using real rival shelf prices when publicStoreVisibility
+// is ON, falling back identically to the rating-inferred priceMult reader when absent.
+func (s *SpiceStrategy) readZonePrice(snap game.Snapshot, st client.StoreState, baseP, cEff, maxValid float64, inStock, shared bool) float64 {
+	if shared {
+		if rivalAvg, ok := rivalZoneAvgPrice(s.getWorld(), snap, st.StoreId, s.category, s.tier, maxValid); ok {
+			s.prevRating[st.StoreId] = st.Rating
+			target := rivalAvg * (1 - s.cfg.P.Undercut)
+			if target < baseP {
+				return math.Max(target, cEff*(1+s.cfg.P.MinMargin))
+			}
+			return baseP
+		}
+	}
+	if prev, ok := s.prevRating[st.StoreId]; ok {
+		m, seen := s.mult[st.StoreId]
+		if !seen {
+			m = 1
+		}
+		s.mult[st.StoreId] = priceMult(m, prev, st.Rating, inStock, shared, s.cfg.P)
+	}
+	s.prevRating[st.StoreId] = st.Rating
+	if m, ok := s.mult[st.StoreId]; ok {
+		return math.Max(baseP*m, cEff*(1+s.cfg.P.MinMargin))
+	}
+	return baseP
+}
+
+// hasRivalPricing reports whether GET /game/state returned non-null pricing for any rival store.
+func hasRivalPricing(w *client.WorldState, myTeam string) bool {
+	if w == nil {
+		return false
+	}
+	for _, st := range w.Stores {
+		if st.Owner != "" && st.Owner != myTeam && st.Pricing != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// rivalZoneAvgPrice returns the mean valid rival shelf price across zones shared with storeID.
+// Returns (0, false) when rival prices are hidden (null) or no valid rival price (< maxValid) exists.
+func rivalZoneAvgPrice(w *client.WorldState, snap game.Snapshot, storeID int64, category, tier string, maxValid float64) (float64, bool) {
+	if w == nil {
+		return 0, false
+	}
+	rivalIDs := map[int64]bool{}
+	for _, z := range snap.Zones {
+		inZone := false
+		for _, zs := range z.Stores {
+			if zs.StoreId == storeID {
+				inZone = true
+				break
+			}
+		}
+		if !inZone {
+			continue
+		}
+		for _, zs := range z.Stores {
+			if zs.OwnerTeam != "" && zs.OwnerTeam != snap.TeamName && zs.StoreId != storeID {
+				rivalIDs[zs.StoreId] = true
+			}
+		}
+	}
+	if len(rivalIDs) == 0 {
+		return 0, false
+	}
+	sum, count := 0.0, 0
+	for _, st := range w.Stores {
+		if !rivalIDs[st.Id] || st.Pricing == nil {
+			continue
+		}
+		for _, pr := range st.Pricing {
+			if pr.ProductCategory == category && pr.QualityTier == tier && pr.Price > 0 && (maxValid <= 0 || float64(pr.Price) < maxValid) {
+				sum += float64(pr.Price)
+				count++
+			}
+		}
+	}
+	if count == 0 {
+		return 0, false
+	}
+	return sum / float64(count), true
 }
 
 // saveMemory stores this game's auction profiles once, when trading starts
