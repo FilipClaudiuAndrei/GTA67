@@ -179,7 +179,7 @@ func (s *SpiceStrategy) auctionLoop(ctx context.Context) {
 			s.refreshWorld(ctx)
 			s.setOpeningPrices(ctx)
 		}
-		if len(snap.ActiveAuctions) == 0 || s.world == nil {
+		if len(snap.ActiveAuctions) == 0 || s.getWorld() == nil {
 			continue
 		}
 		for _, a := range snap.ActiveAuctions {
@@ -205,13 +205,21 @@ func (s *SpiceStrategy) refreshWorld(ctx context.Context) {
 	s.mu.Unlock()
 }
 
+func (s *SpiceStrategy) getWorld() *client.WorldState {
+	s.mu.Lock()
+	w := s.world
+	s.mu.Unlock()
+	return w
+}
+
 // setOpeningPrices prices every owned store at the API maximum until stock arrives (doc 2.7).
 func (s *SpiceStrategy) setOpeningPrices(ctx context.Context) {
 	snap := s.state.Snapshot()
-	if s.world == nil || len(snap.Suppliers) == 0 {
+	w := s.getWorld()
+	if w == nil || len(snap.Suppliers) == 0 {
 		return
 	}
-	for _, st := range s.world.Stores {
+	for _, st := range w.Stores {
 		if st.Owner == snap.TeamName {
 			s.setPrice(ctx, st.Id, 1_000_000, snap.Suppliers[0])
 		}
@@ -222,12 +230,16 @@ func (s *SpiceStrategy) maybeBid(ctx context.Context, snap game.Snapshot, a *cli
 	if a.CurrentLeader == snap.TeamName || s.myBid[a.RoundId] > a.CurrentHighBid {
 		return // we lead (or our newer bid has not reached the snapshot yet)
 	}
+	w := s.getWorld()
+	if w == nil {
+		return
+	}
 	now := time.Now()
 	left := a.EndsAtEpochMs - now.UnixMilli()
 	if left > s.roundMs {
 		s.roundMs = left // the longest time-left we have seen is the round length
 	}
-	set := s.world.AuctionSettings
+	set := w.AuctionSettings
 	cooldown := set.BidCooldownMs
 	if cooldown <= 0 {
 		cooldown = 500
@@ -514,9 +526,12 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 	T := s.gameLength(s.maxDur)
 	e := s.computeEcon(sups, s.maxDur, T)
 	t := snap.Tick
+	s.mu.Lock()
 	if snap.Balance > 0 {
 		s.balance = snap.Balance
 	}
+	bal := s.balance
+	s.mu.Unlock()
 
 	// Cancel first, so the order logic sees the real pipeline.
 	cancelled := map[int64]bool{}
@@ -544,7 +559,7 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 			queuedAt[c.SupplierId] = true
 		}
 	}
-	cash := float64(s.balance)
+	cash := float64(bal)
 	for _, st := range snap.MyStores {
 		cust, shared := s.customers(snap, st)
 		maxDemand := cust * s.cfg.DemandPerCust
@@ -738,10 +753,7 @@ func (s *SpiceStrategy) customers(snap game.Snapshot, st client.StoreState) (flo
 		cust += float64(z.Population) * mine / sum
 	}
 	if cust == 0 { // zone-stats not received yet: fall back to auction-time knowledge
-		s.mu.Lock()
-		w := s.world
-		s.mu.Unlock()
-		if w != nil {
+		if w := s.getWorld(); w != nil {
 			for _, zn := range snap.StoreZones[st.StoreName] {
 				for _, z := range w.Zones {
 					if z.Name == zn {
@@ -891,12 +903,13 @@ func priceMult(m, prevRating, rating float64, inStock, shared bool, p params.Par
 // saveMemory stores this game's auction profiles once, when trading starts
 // (the auction is over, so they are final), merged with earlier games.
 func (s *SpiceStrategy) saveMemory(snap game.Snapshot) {
-	if s.memSaved || s.cfg.MemoryPath == "" || s.world == nil {
+	w := s.getWorld()
+	if s.memSaved || s.cfg.MemoryPath == "" || w == nil {
 		return
 	}
 	s.memSaved = true
 	cur := map[string]learn.TeamProfile{}
-	for team := range s.world.TeamDisplayNames {
+	for team := range w.TeamDisplayNames {
 		if team == snap.TeamName || team == "Spectator" {
 			continue
 		}

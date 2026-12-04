@@ -1,7 +1,10 @@
 package strategy
 
 import (
+	"context"
 	"math"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/hackathon/playbot/internal/client"
@@ -250,4 +253,82 @@ func TestZeroPopulationNoNaNOrInf(t *testing.T) {
 			t.Errorf("style %s: zero-price computeEcon.unitsPC = %v, want finite", style, eZero.unitsPC)
 		}
 	}
+}
+
+// Fix 4: Concurrent s.world updates under s.mu must not race with setOpeningPrices,
+// maybeBid, saveMemory, or auctionLoop reads.
+func TestWorldAccessNoDataRace(t *testing.T) {
+	sups := []client.Supplier{
+		{Id: 1, Name: "Base Spice", PricePerUnit: 22, CapacityPerTick: 1000},
+	}
+	mkWorld := func(tick int64) *client.WorldState {
+		return &client.WorldState{
+			Phase: "AUCTION",
+			Tick:  tick,
+			AuctionSettings: client.AuctionSettings{
+				BidCooldownMs:    500,
+				MaxStoresPerTeam: 2,
+				MinBid:           1,
+			},
+			TeamDisplayNames: map[string]string{
+				"Team Alpha": "Team Alpha",
+				"Team Beta":  "Team Beta",
+			},
+			Stores: []client.WorldStore{
+				{Id: 1, Name: "S1", Owner: "Team Beta"}, // owned by rival so setOpeningPrices makes no HTTP call
+			},
+			Zones: []client.WorldZone{
+				{Id: 1, Name: "Z1", Population: 500},
+			},
+		}
+	}
+
+	s := newTestSpice("C", 100_000, mkWorld(0), sups)
+	s.cfg.MemoryPath = filepath.Join(t.TempDir(), "mem.json")
+	snap := game.Snapshot{
+		TeamName:  "Team Alpha",
+		Balance:   100_000,
+		Suppliers: sups,
+	}
+	// Expired auction event: maybeBid reads s.world.AuctionSettings then returns early (left <= 0).
+	expiredEv := &client.AuctionEvent{
+		RoundId:       1,
+		StoreName:     "S1",
+		Status:        "OPEN",
+		EndsAtEpochMs: 1,
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		for i := int64(1); i <= 200; i++ {
+			w := mkWorld(i)
+			s.mu.Lock()
+			s.world = w
+			s.balance = 100_000 - i
+			s.mu.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		ctx := context.Background()
+		for i := 0; i < 200; i++ {
+			s.setOpeningPrices(ctx)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		ctx := context.Background()
+		for i := 0; i < 200; i++ {
+			s.maybeBid(ctx, snap, expiredEv)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			s.saveMemory(snap)
+		}
+	}()
+	wg.Wait()
 }
