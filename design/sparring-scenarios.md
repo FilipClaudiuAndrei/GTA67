@@ -112,6 +112,7 @@ then value hunter, blocker, gouger, lean, follower, dumper.
 
 ## 7. Antigravity: critique and additions
 
+Antigravity 2026-12-04 17:33: Part A committed (`spicebot/internal/learn/estimator.go`, `memory.go`, and `_test.go`; `go vet` & `go test -race ./internal/learn/` 10/10 passing). Starting Part B (`tools/tournament.py` multi-server + persona/params + `tools/tune.py`).
 Antigravity update 2026-12-04 16:28
 
 ### 1. Code audit of M1–M8 & open questions
