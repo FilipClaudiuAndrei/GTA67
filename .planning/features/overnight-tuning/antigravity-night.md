@@ -86,3 +86,41 @@ Log check on `Team Alpha` (WITH series): `memory: loaded teams=0` → `saved tea
 3. **Two classifier quirks surfaced for future tuning (`profiler.go`):**
    - **`sniper` (`Team Gamma`) narrowly missed the `sniper` cutoff:** `EarlyFrac = 0.00`, `LateFrac = 0.64–0.67` vs the `>= 0.70` threshold (on 2s rounds some bids land slightly before the final 25% window). Note `spice.go:402` currently only acts on `label == "shark"`, so this didn't hurt play yet.
    - **False-positive `shark` on `playbot-fixed` (`Team Eta`):** `playbot-fixed` drops tiny early bids (`firstFrac > 0.5`), giving `EarlyFrac = 0.80` → `shark` even though its bids are cheap. Adding a bid-size gate (e.g. `PaidVsValue` or jump/amount check) would stop passive cheap bidders from being counted as sharks in `storeFactor`.
+
+## 5. Night task 2 (strategy & profiler fixes, unit-test only)
+
+All 5 fixes done strictly TDD (failing test first → fix → `go vet ./... && go test -count=1 -race ./...`), Go stdlib only, nothing hardcoded about the map, zero game servers or tuning files touched while `tools/tune.py` runs.
+
+### What changed & commit IDs (`spicebot-local`, local only)
+
+1. **`afeb1dd` — DNQ trap in `maxBid` (`spicebot/internal/strategy/spice.go`, `maxbid_test.go`):**
+   - Compute `panicDNQ := wins[snap.TeamName] == 0 && remaining <= (nTeams-full)+1` *before* the `budget <= 0` return.
+   - When `panicDNQ && bal > 0`, floor `budget` at a survival bid budget `min(bal, max(MinBid, 0.25*bal))` and floor `bid` at `MinBid` (when affordable), while keeping normal `budget <= 0 → 0` working-capital discipline when plenty of rounds remain.
+   - Test: `TestMaxBidDNQTrapSurvivalBudget` (high-price `500`, low-cash `20,000` where `reserve >> bal` yields `bid > 0` in panic and `0` when early).
+2. **`bbb2ebd` — Shelf capacity cap in store valuation (`spicebot/internal/strategy/spice.go`, `maxbid_test.go`):**
+   - Cap `uStore = min(cust * e.unitsPC, ShelfCapacity)` (when `ShelfCapacity > 0`) in working-capital `wc`, relative demand `rel = uStore / uAvg`, and store `value = uStore * (pStar - cEff) * max(0, T-2)`.
+   - Test: `TestMaxBidShelfCapacityCap` (tiny 20-shelf store in a 1,000-pop zone bids strictly less than a 600-shelf store in the same zone and respects shelf-capped `ValueCap * value`).
+3. **`b301dad` — Zero-population & zero-price `NaN`/`Inf` guards (`spicebot/internal/strategy/spice.go`, `maxbid_test.go`):**
+   - Guard `rel := 0.0` when `uAvg == 0 && avgCust == 0`, extract `maxBidFloat` (with `IsNaN`/`IsInf` guard in `maxBid`), and guard `e.R > 0` in `computeEcon` and `OnTick` forecast.
+   - Test: `TestZeroPopulationNoNaNOrInf` (all-zero-population map across styles `A`/`B`/`C` plus zero-price supplier check; asserts finite `maxBidFloat`, `customers`, and `computeEcon.unitsPC`).
+4. **`2743046` — `s.world` / `s.balance` data race fix (`spicebot/internal/strategy/spice.go`, `maxbid_test.go`):**
+   - Added `getWorld()` copying the `*client.WorldState` pointer under `s.mu` and used it in `auctionLoop`, `setOpeningPrices`, `maybeBid`, `customers`, and `saveMemory`. Also synchronized `s.balance` read/write in `OnTick` under `s.mu`.
+   - Test: `TestWorldAccessNoDataRace` (failed with `WARNING: DATA RACE` under `go test -race` before fix; passes cleanly after).
+5. **`e6ab3bc` — Profiler shark size gate & sniper cutoff (`spicebot/internal/learn/profiler.go`, `profiler_test.go`):**
+   - **Shark size gate:** Track per-round peak `roundHigh[round]` and per-team `maxBid`/`maxEarly`. An early round (`firstFrac > 0.5`) only counts as shark aggression in `Label` and `Stats` if `maxBid > 1` AND either `maxEarly >= 0.25 * ref` or (`bids >= 2 && maxBid >= 0.25 * ref && lateBids < 0.5*bids`), where `ref = max(roundHigh[round], meanRoundHigh)`. Completely scale-invariant (works on 2s `$12` rounds and 30s `$25k` rounds) and rejects `playbot-fixed`'s `$1–$2` early probes (whose `(2-1)/1` jump previously looked like `MeanJump = 0.90`).
+   - **Sniper cutoff (`0.70 → 0.63`):** Set `sniperLateCutoff = 0.63`. In our Section 4 A/B table, `Team Gamma (sniper)` sat at `LateFrac = 0.667 / 0.633 / 0.644` (G1/G2/G3) while `Team Delta (hoarder)` settled at `0.619 / 0.579` (G2/G3), `Team Epsilon (warrior)` at `0.333–0.500`, and `Team Theta (playbot-fixed)` at `0.600 / 0.400` (G2/G3). On 2s test rounds, `snipeWindow`'s `500 + 350 + 100 = 950 ms` floor overrides both `SnipeFrac = 0` (`sniper`) and `0.35` (`hoarder`), forcing them close together; on real 10s–30s competition rounds `sniper` will sit near `1.00` while default bots stay around `0.50–0.60`, giving wide separation around `0.63`.
+   - Tests: `TestTinyEarlyBidsNotLabelledShark` (2s playbot vs shark, `$10k` round tiny probe vs shark, bare `$1` opener) and `TestABTableSniperVsHoarderSeparation` (all A/B table rows + live 2s `Profiler` rounds).
+
+### Test output summary
+
+Command: `go vet ./... && go test -count=1 -race ./...` in `spicebot/`
+- `go vet ./...`: clean (exit 0)
+- `github.com/hackathon/playbot/internal/learn`: **PASS** (1.026s, 0 races — all 21 tests incl. new shark size-gate & A/B table tests)
+- `github.com/hackathon/playbot/internal/params`: **PASS** (1.026s, 0 races — all 10 tests)
+- `github.com/hackathon/playbot/internal/strategy`: **PASS** (1.022s, 0 races — all 26 tests incl. DNQ, shelf cap, zero-pop, and `-race` tests)
+
+### Uncertainties / open notes
+
+1. **Medium-shelf `reserve` nuance in `maxBid`:** Capping `uStore` by `ShelfCapacity` fixes tiny-shelf overvaluation (`Shelf = 20` vs `600`) completely, but for a *medium-capped* shelf that is still above `uAvg` (e.g. `Shelf = 80` in a huge zone where `uStore > uAvg`), `wc(uStore)` is smaller than for an uncapped store, so `budget * BudgetCap` can still be slightly higher for `Shelf = 80` than for `Shelf = 600` when cash is tight. We intentionally kept `reserve` untouched for uncapped stores so Default-map behavior stays aligned with the overnight `tune.py` run.
+2. **Sniper vs hoarder margin on 2s rounds (`0.633` vs `0.619`):** The gap is narrow on 2s rounds purely because `snipeWindow` floors at `950 ms` (`47.5%` of a 2s round), and in G1 alone `hoarder` tied `sniper` at `0.667` before separating in G2–G3. On 10s–30s competition rounds the gap widens substantially, and note `spice.go` currently only uses `"shark"` in `storeFactor` (not `"sniper"` yet).
+3. **No live-game run yet:** Intentionally skipped running live games/servers while `tools/tune.py` is active on this machine; worth a quick live smoke test once overnight tuning finishes.
