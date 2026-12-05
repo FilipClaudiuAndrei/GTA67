@@ -13,8 +13,24 @@ import (
 	"github.com/hackathon/playbot/internal/params"
 )
 
+// GET /game/state does not expose the contract limits. These are the server's
+// documented defaults, with headroom set by SupContractBudget.
+const (
+	defaultTotalContracts = 5000
+	defaultLiveContracts  = 256
+)
+
+type supplyTick struct {
+	cash      float64
+	ordered   map[int64]int
+	queuedAt  map[int64]bool
+	rushing   map[int64]bool
+	cancelled map[int64]bool
+	slots     int
+}
+
 // orderStock submits this tick's supplier contracts for one store.
-func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast float64, sups []client.Supplier, ordered map[int64]int, queuedAt map[int64]bool, cash *float64) {
+func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast float64, sups []client.Supplier, supply *supplyTick, submit func(context.Context, client.ContractRequest) error) {
 	if k.t >= k.T-2 {
 		return // a new contract could not deliver enough before the end
 	}
@@ -29,28 +45,63 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 	if dur < 3 {
 		return
 	}
-	for need > 0 {
-		qty := minInt(need, s.cfg.P.ChunkQty)
-		sp := cheapestFree(sups, ordered, qty)
+	p := s.cfg.P
+	room := int64(k.st.ShelfCapacity)
+	if p.SupProtectShelf {
+		room = deliveryHeadroom(k, s.pending, supply.cancelled)
+	}
+	for need > 0 && supply.slots > 0 {
+		qty := minInt(need, p.ChunkQty)
+		want := qty
+		if p.SupSplitOrders {
+			want = 1
+		}
+		sp := cheapestFree(sups, supply.ordered, want)
+		if p.SupContractBudget > 0 {
+			// Bundle a store's demand when possible, while retaining the legacy
+			// chunk as a fallback when splitting is disabled.
+			if p.SupSplitOrders {
+				qty = need
+			} else if whole := cheapestFree(sups, supply.ordered, need); whole != nil {
+				qty, sp = need, whole
+			}
+		}
 		full := sp == nil
 		chunkDur := dur
 		if full {
-			if s.cfg.P.QueueOverbid <= 0 {
+			sp = cheapest(sups)
+			if sp == nil || (p.QueueOverbid <= 0 && p.SupRushPremium <= 0) {
 				break
 			}
-			sp = cheapest(sups) // every supplier is full: queue at the cheapest and outbid the queue
 			qty = minInt(qty, sp.CapacityPerTick)
-			qd, ok := queueChunk(true, queuedAt[sp.Id], dur)
+			qd, ok := queueChunk(true, supply.queuedAt[sp.Id], dur)
 			if !ok {
 				break
 			}
 			chunkDur = qd
 		} else {
-			qty = minInt(qty, sp.CapacityPerTick-sp.UsedCapacity-ordered[sp.Id])
+			qty = minInt(qty, sp.CapacityPerTick-sp.UsedCapacity-supply.ordered[sp.Id])
 		}
-		price := offerPrice(sp.PricePerUnit, full, queuedAt[sp.Id], s.cfg.P)
+		contested := supply.rushing[sp.Id] || supply.queuedAt[sp.Id]
+		price := offerPrice(sp.PricePerUnit, full, supply.queuedAt[sp.Id], p)
+		if p.SupRushPremium > 0 {
+			price = rushOffer(sp.PricePerUnit, s.lastPrice[k.st.StoreId], contested, p.SupRushPremium)
+			if full && price == sp.PricePerUnit && p.QueueOverbid <= 0 {
+				break
+			}
+		}
 		d := chunkDur
-		budget := *cash * s.cfg.P.CashForStock
+		if !contested && p.SupQuietDuration > 0 {
+			d = max(3, int(math.Ceil(float64(chunkDur)*p.SupQuietDuration)))
+		}
+		if p.SupProtectShelf {
+			qty = min(qty, int(room/2))
+			if qty <= 0 {
+				break
+			}
+			d = min(d, int(room/int64(qty))+1)
+		}
+		budget := supply.cash * p.CashForStock
 		if cost := float64(price) * float64(qty) * float64(d); cost > budget {
 			d = int(budget / (float64(price) * float64(qty)))
 			if d < 3 {
@@ -62,7 +113,7 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 			break
 		}
 		req := client.ContractRequest{SupplierId: sp.Id, StoreId: k.st.StoreId, QuantityPerTick: qty, OfferedPrice: price, DurationTicks: d}
-		if err := s.client.SubmitContract(ctx, req); err != nil {
+		if err := submit(ctx, req); err != nil {
 			slog.Warn("contracts: submit failed", "supplier", sp.Name, "qty", qty, "dur", d, "err", err)
 			if m := durRe.FindStringSubmatch(err.Error()); m != nil {
 				s.maxDur, _ = strconv.Atoi(m[1])
@@ -70,12 +121,15 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 			break
 		}
 		slog.Info("contracts: submitted", "store", k.st.StoreName, "supplier", sp.Name, "qty", qty, "dur", d, "price", price, "queued", full)
-		ordered[sp.Id] += qty
+		supply.ordered[sp.Id] += qty
+		supply.slots--
 		if full {
-			queuedAt[sp.Id] = true // one deliberately queued contract per supplier
+			supply.queuedAt[sp.Id] = true // one deliberately queued contract per supplier
 		}
 		s.pending = append(s.pending, sub{store: k.st.StoreId, qty: qty, dur: d, tick: k.t})
-		*cash -= float64(price) * float64(qty) * float64(d)
+		supply.cash -= float64(price) * float64(qty) * float64(d)
+		room -= int64(qty) * int64(d-1)
+		s.supplySubmitted++
 		need -= qty
 	}
 }
@@ -93,6 +147,9 @@ func cheapestFree(sups []client.Supplier, ordered map[int64]int, want int) *clie
 }
 
 func cheapest(sups []client.Supplier) *client.Supplier {
+	if len(sups) == 0 {
+		return nil
+	}
 	best := &sups[0]
 	for i := range sups {
 		if sups[i].PricePerUnit < best.PricePerUnit {
@@ -100,6 +157,88 @@ func cheapest(sups []client.Supplier) *client.Supplier {
 		}
 	}
 	return best
+}
+
+// releasedCapacity credits only successful cancellations of active contracts.
+func releasedCapacity(sups []client.Supplier, contracts []client.ContractState, cancelled map[int64]bool) []client.Supplier {
+	released := map[int64]int{}
+	for _, c := range contracts {
+		if c.Status == "ACTIVE" && cancelled[c.ContractId] {
+			released[c.SupplierId] += c.QuantityPerTick
+		}
+	}
+	out := append([]client.Supplier(nil), sups...)
+	for i := range out {
+		out[i].UsedCapacity = max(0, out[i].UsedCapacity-released[out[i].Id])
+	}
+	return out
+}
+
+func supplierRush(sups []client.Supplier, previous map[int64]int, threshold float64) (map[int64]bool, map[int64]int) {
+	rushing, current := map[int64]bool{}, map[int64]int{}
+	for _, sp := range sups {
+		current[sp.Id] = sp.UsedCapacity
+		if threshold > 0 && sp.CapacityPerTick > 0 {
+			delta := float64(sp.UsedCapacity-previous[sp.Id]) / float64(sp.CapacityPerTick)
+			rushing[sp.Id] = delta >= threshold
+		}
+	}
+	return rushing, current
+}
+
+// The first possible delivery is t+2, so the retail price must cover the
+// effective unit cost even at the minimum three-tick contract duration.
+func rushOffer(list, retail int64, contested bool, premium float64) int64 {
+	if !contested {
+		return list
+	}
+	return max(list, min(int64(math.Ceil(float64(list)*(1+premium))), (retail-1)*2/3))
+}
+
+func contractSlots(fraction float64, submitted, live int, ticksLeft int64) int {
+	if fraction <= 0 {
+		return math.MaxInt
+	}
+	remaining := int(float64(defaultTotalContracts)*fraction) - submitted
+	liveRemaining := int(float64(defaultLiveContracts)*fraction) - live
+	perTick := int(math.Ceil(float64(remaining) / float64(max(1, ticksLeft))))
+	return max(0, min(remaining, liveRemaining, perTick))
+}
+
+// deliveryHeadroom reserves space for the earliest possible remaining
+// deliveries, even if none of the inventory sells before they arrive.
+func deliveryHeadroom(k storeTick, pending []sub, cancelled map[int64]bool) int64 {
+	room := int64(k.st.ShelfCapacity - k.inv)
+	for _, c := range k.snap.Contracts {
+		if c.StoreId != k.st.StoreId || cancelled[c.ContractId] {
+			continue
+		}
+		switch c.Status {
+		case "ACTIVE":
+			room -= int64(c.QuantityPerTick) * max(0, min(c.EndTick, k.T)-k.t)
+		case "QUEUED":
+			room -= int64(c.QuantityPerTick) * max(0, min(c.EndTick, k.T)-k.t-1)
+		}
+	}
+	for _, order := range pending {
+		if order.store == k.st.StoreId {
+			first := max(k.t+1, order.tick+2)
+			last := min(k.T, order.tick+int64(order.dur))
+			room -= int64(order.qty) * max(0, last-first+1)
+		}
+	}
+	return max(0, room)
+}
+
+// stockReserve estimates the first contract's prepaid cost from the cheapest
+// supplier with capacity, including any planned margin above list.
+func stockReserve(shelf, duration int, sups []client.Supplier, safety float64) float64 {
+	sp := cheapestFree(sups, nil, 1)
+	if sp == nil || shelf <= 0 || duration <= 0 {
+		return 0
+	}
+	qty := min(shelf, sp.CapacityPerTick-sp.UsedCapacity)
+	return float64(qty) * float64(sp.PricePerUnit) * float64(duration) * safety
 }
 
 // offerPrice is the per-unit price we offer a supplier. Queued contracts activate
