@@ -220,6 +220,106 @@ class TestTournamentLineupAndHelpers(unittest.TestCase):
             self.assertEqual(len({t[1] for t in resolved}), 20)
             self.assertTrue(all(t[2] for t in resolved))
 
+    def test_seat_memory_path_and_cmd_flag(self) -> None:
+        caps = tournament.SpicebotCapabilities(has_persona=True, has_params=True, has_memory=True)
+        mem_dir = Path("/tmp/mem_test_run")
+
+        spec_c = tournament.parse_bot_token("spicebot:params=spicebot/params/two-phase.json")
+        spec_naive = tournament.parse_bot_token("naive")
+        spec_playbot = tournament.parse_bot_token("playbot")
+
+        self.assertEqual(tournament.seat_memory_path(None, 0, spec_c), "")
+        self.assertEqual(tournament.seat_memory_path(mem_dir, 0, spec_c), str(mem_dir / "seat_00.json"))
+        self.assertEqual(tournament.seat_memory_path(mem_dir, 3, spec_c), str(mem_dir / "seat_03.json"))
+        self.assertEqual(tournament.seat_memory_path(mem_dir, 1, spec_naive), "")
+        self.assertEqual(tournament.seat_memory_path(mem_dir, 2, spec_playbot), "")
+
+        seat0 = tournament.SeatAssignment(
+            seat_index=0,
+            team_id=1,
+            team_name="Team Alpha",
+            api_key="k0",
+            spec=spec_c,
+            memory_path=tournament.seat_memory_path(mem_dir, 0, spec_c),
+        )
+        seat1 = tournament.SeatAssignment(
+            seat_index=1,
+            team_id=2,
+            team_name="Team Beta",
+            api_key="k1",
+            spec=spec_c,
+            memory_path=tournament.seat_memory_path(mem_dir, 1, spec_c),
+        )
+        cmd0 = tournament.build_bot_command(
+            seat=seat0,
+            server_url="http://localhost:8080",
+            playbot_bin=None,
+            spicebot_bin=Path("/tmp/spicebot"),
+            playbot_extra=[],
+            spicebot_extra=[],
+            default_playbot_dur=20,
+            spicebot_caps=caps,
+        )
+        cmd1 = tournament.build_bot_command(
+            seat=seat1,
+            server_url="http://localhost:8080",
+            playbot_bin=None,
+            spicebot_bin=Path("/tmp/spicebot"),
+            playbot_extra=[],
+            spicebot_extra=[],
+            default_playbot_dur=20,
+            spicebot_caps=caps,
+        )
+        self.assertIn("--memory", cmd0)
+        self.assertIn(str(mem_dir / "seat_00.json"), cmd0)
+        self.assertIn("--memory", cmd1)
+        self.assertIn(str(mem_dir / "seat_01.json"), cmd1)
+        self.assertNotEqual(cmd0[cmd0.index("--memory") + 1], cmd1[cmd1.index("--memory") + 1])
+
+        # Explicit --memory in spicebot_extra should not be duplicated
+        cmd_override = tournament.build_bot_command(
+            seat=seat0,
+            server_url="http://localhost:8080",
+            playbot_bin=None,
+            spicebot_bin=Path("/tmp/spicebot"),
+            playbot_extra=[],
+            spicebot_extra=["--memory", "/tmp/custom.json"],
+            default_playbot_dur=20,
+            spicebot_caps=caps,
+        )
+        self.assertEqual(cmd_override.count("--memory"), 1)
+        self.assertIn("/tmp/custom.json", cmd_override)
+
+    def test_preset_league2_has_20_seats_and_all_contenders(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        specs = tournament.preset_league2(repo_root)
+        self.assertEqual(len(specs), 20)
+        labels = [s.label for s in specs]
+        for fname in ("best.json", "auction-v2.json", "combo.json", "two-phase.json", "clod-supply.json"):
+            self.assertEqual(labels.count(f"spicebot:params={fname}"), 2, f"expected 2 copies of {fname}")
+        for s in specs:
+            if s.params_path:
+                self.assertTrue(Path(s.params_path).is_file(), f"missing params file: {s.params_path}")
+        for req in (
+            "spicebot:persona=shark",
+            "spicebot:persona=sniper",
+            "spicebot:persona=hoarder",
+            "spicebot:persona=warrior",
+            "spicebot:naive",
+            "playbot-fixed",
+        ):
+            self.assertIn(req, labels)
+
+    def test_build_game_schedule_rotate_and_no_rotate(self) -> None:
+        base = tournament.parse_lineup("spicebot:C,spicebot:persona=shark,naive,playbot")
+        rot = tournament.build_game_schedule([("m", base)], games=3, rotate=True)
+        fixed = tournament.build_game_schedule([("m", base)], games=3, rotate=False)
+        self.assertEqual(len(rot), 3)
+        self.assertEqual(len(fixed), 3)
+        self.assertNotEqual([s.label for s in rot[0][2]], [s.label for s in rot[1][2]])
+        for _, _, lineup in fixed:
+            self.assertEqual([s.label for s in lineup], [s.label for s in base])
+
 
 class TestTuneLogic(unittest.TestCase):
     def setUp(self) -> None:

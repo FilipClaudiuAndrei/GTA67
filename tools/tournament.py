@@ -75,6 +75,7 @@ class BotSpec:
 class SpicebotCapabilities:
     has_persona: bool = False
     has_params: bool = False
+    has_memory: bool = False
 
 
 @dataclass
@@ -84,6 +85,7 @@ class SeatAssignment:
     team_name: str
     api_key: str
     spec: BotSpec
+    memory_path: str = ""
 
 
 class ApiClient:
@@ -451,14 +453,15 @@ def build_go_bot(bot_dir: Path, out_bin: Path) -> Path:
 
 
 def detect_spicebot_flags(spicebot_bin: Path | None) -> SpicebotCapabilities:
-    """Inspect `spicebot -h` once to check whether --persona and --params are supported."""
+    """Inspect `spicebot -h` once to check whether --persona, --params, and --memory are supported."""
     if spicebot_bin is None or not spicebot_bin.is_file():
         return SpicebotCapabilities()
     res = subprocess.run([str(spicebot_bin), "-h"], capture_output=True, text=True)
     help_text = (res.stdout or "") + "\n" + (res.stderr or "")
     has_persona = bool(re.search(r"(^|\s)-{1,2}persona\b", help_text))
     has_params = bool(re.search(r"(^|\s)-{1,2}params\b", help_text))
-    return SpicebotCapabilities(has_persona=has_persona, has_params=has_params)
+    has_memory = bool(re.search(r"(^|\s)-{1,2}memory\b", help_text))
+    return SpicebotCapabilities(has_persona=has_persona, has_params=has_params, has_memory=has_memory)
 
 
 def start_local_server(
@@ -941,7 +944,23 @@ def preset_sparring20(focus_bot: str = "spicebot:C") -> list[BotSpec]:
     return parse_lineup(lineup, expected_seats=20)
 
 
-def build_matchups(args: argparse.Namespace) -> list[tuple[str, list[BotSpec]]]:
+def preset_league2(repo_root: Path | None = None) -> list[BotSpec]:
+    """20-seat League Run 2 comparison lineup (all 5 params contenders x2 + 10 sparring bots)."""
+    params_dir = (repo_root / "spicebot" / "params") if repo_root is not None else Path("spicebot/params")
+    contenders = ["best.json", "auction-v2.json", "combo.json", "two-phase.json", "clod-supply.json"]
+    parts = [f"spicebot:params={params_dir / name}*2" for name in contenders]
+    parts += [
+        "spicebot:persona=shark*2",
+        "spicebot:persona=sniper*2",
+        "spicebot:persona=hoarder",
+        "spicebot:persona=warrior",
+        "naive*2",
+        "playbot*2",
+    ]
+    return parse_lineup(",".join(parts), expected_seats=20)
+
+
+def build_matchups(args: argparse.Namespace, repo_root: Path | None = None) -> list[tuple[str, list[BotSpec]]]:
     """Return list of (matchup_label, base_N_bot_lineup) to run for args.games each."""
     seats = getattr(args, "seats", 8)
     preset = getattr(args, "preset", "")
@@ -950,6 +969,8 @@ def build_matchups(args: argparse.Namespace) -> list[tuple[str, list[BotSpec]]]:
         return [("lineup", specs)]
     if preset == "sparring20":
         return [("sparring20", preset_sparring20())]
+    if preset == "league2":
+        return [("league2", preset_league2(repo_root))]
     if args.strategies:
         strategies = [s.strip() for s in args.strategies.split(",") if s.strip()]
         ours_count = args.ours_count
@@ -965,12 +986,36 @@ def build_matchups(args: argparse.Namespace) -> list[tuple[str, list[BotSpec]]]:
 
 
 def rotate_lineup(base_lineup: list[BotSpec], shift: int) -> list[BotSpec]:
-    """Rotate seat assignments so seat i moves to (i + shift) % 8."""
+    """Rotate seat assignments so seat i moves to (i + shift) % N."""
     n = len(base_lineup)
     shift = shift % n
     if shift == 0:
         return list(base_lineup)
     return base_lineup[-shift:] + base_lineup[:-shift]
+
+
+def build_game_schedule(
+    matchups: list[tuple[str, list[BotSpec]]],
+    games: int,
+    *,
+    rotate: bool = True,
+) -> list[tuple[int, str, list[BotSpec]]]:
+    """Build the ordered (game_index, matchup_label, seat_specs) schedule."""
+    tasks: list[tuple[int, str, list[BotSpec]]] = []
+    game_counter = 0
+    for matchup_label, base_lineup in matchups:
+        for g in range(games):
+            game_counter += 1
+            lineup = rotate_lineup(base_lineup, g) if rotate else list(base_lineup)
+            tasks.append((game_counter, matchup_label, lineup))
+    return tasks
+
+
+def seat_memory_path(memory_dir: Path | None, seat_index: int, spec: BotSpec) -> str:
+    """Return a unique per-seat --memory file path for non-naive spicebot seats."""
+    if memory_dir is None or spec.bot_type != "spicebot" or spec.strategy == "naive":
+        return ""
+    return str(memory_dir / f"seat_{seat_index:02d}.json")
 
 
 def _warn_legacy_once(reason: str) -> None:
@@ -1026,7 +1071,7 @@ def build_bot_command(
 
     if seat.spec.bot_type == "spicebot":
         assert spicebot_bin is not None
-        caps = spicebot_caps or SpicebotCapabilities(has_persona=True, has_params=True)
+        caps = spicebot_caps or SpicebotCapabilities(has_persona=True, has_params=True, has_memory=True)
         cmd = [
             str(spicebot_bin),
             "--server",
@@ -1054,6 +1099,14 @@ def build_bot_command(
                     "spicebot binary does not expose --params yet; mapping overlapping fields to legacy CLI flags until Claude merges Task 1"
                 )
                 cmd += _legacy_flags_from_params(seat.spec.params_path)
+        if (
+            seat.memory_path
+            and seat.spec.strategy != "naive"
+            and caps.has_memory
+            and "--memory" not in spicebot_extra
+            and not any(a.startswith("--memory=") for a in spicebot_extra)
+        ):
+            cmd += ["--memory", seat.memory_path]
         cmd += spicebot_extra
         return cmd
 
@@ -1144,7 +1197,7 @@ def wait_for_lobby_ready(
         time.sleep(0.25)
     status, body = api.request("GET", "/admin/lobby", admin=True)
     raise TimeoutError(
-        f"Timed out waiting for all 8 bots to connect in LOBBY on {api.base_url}. Last /admin/lobby: {body}"
+        f"Timed out waiting for all {len(assignments)} bots to connect in LOBBY on {api.base_url}. Last /admin/lobby: {body}"
     )
 
 
@@ -1542,13 +1595,23 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--preset",
         default="",
-        choices=["", "sparring20"],
-        help="Optional built-in lineup preset (e.g. sparring20 for 20-seat competition sparring)",
+        choices=["", "sparring20", "league2"],
+        help="Optional built-in lineup preset (sparring20 or league2 for 20-seat strategy comparison)",
     )
     p.add_argument(
         "--lineup",
         default="",
         help="Explicit bot lineup rotated each game (supports *N repeats, e.g. spicebot:C*5,spicebot:persona=shark*3,playbot*3,...)",
+    )
+    p.add_argument(
+        "--memory-dir",
+        default="",
+        help="Optional directory giving each non-naive spicebot seat its OWN --memory <dir>/seat_XX.json file (pair with --no-rotate --servers 1 for 3-game memory tests)",
+    )
+    p.add_argument(
+        "--no-rotate",
+        action="store_true",
+        help="Keep seat-to-team assignments fixed across games (needed for consecutive multi-game --memory tests)",
     )
     p.add_argument("--playbot-dir", default="playbot-fixed", help="Sparring bot dir relative to repo root")
     p.add_argument("--spicebot-dir", default="spicebot", help="Our bot dir relative to repo root")
@@ -1573,7 +1636,18 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     bot_logs_dir = out_dir / "bot_logs"
 
-    matchups = build_matchups(args)
+    matchups = build_matchups(args, repo_root=repo_root)
+    memory_dir: Path | None = None
+    if args.memory_dir:
+        mp = Path(args.memory_dir)
+        memory_dir = mp.resolve() if mp.is_absolute() else (repo_root / mp).resolve()
+        memory_dir.mkdir(parents=True, exist_ok=True)
+        if args.servers > 1:
+            print(
+                "[WARN] --memory-dir with --servers > 1 may race on per-seat memory files; "
+                "use --servers 1 --no-rotate for consecutive multi-game memory tests.",
+                flush=True,
+            )
     max_seats = max(len(lineup) for _, lineup in matchups)
     if args.game_timeout <= 0:
         est_play_s = (args.playing_ticks * args.tick_ms) / 1000.0
@@ -1647,12 +1721,7 @@ def main() -> int:
                 if stores_writer is not None:
                     stores_writer.writerow(STORES_HEADER)
 
-                tasks: list[tuple[int, str, list[BotSpec]]] = []
-                game_counter = 0
-                for matchup_label, base_lineup in matchups:
-                    for g in range(args.games):
-                        game_counter += 1
-                        tasks.append((game_counter, matchup_label, rotate_lineup(base_lineup, g)))
+                tasks = build_game_schedule(matchups, args.games, rotate=not args.no_rotate)
 
                 def _worker(task: tuple[int, str, list[BotSpec]]) -> list[dict[str, Any]]:
                     g_idx, m_label, rotated = task
@@ -1665,6 +1734,7 @@ def main() -> int:
                                 team_name=slot.resolved_teams[i][1],
                                 api_key=slot.resolved_teams[i][2],
                                 spec=rotated[i],
+                                memory_path=seat_memory_path(memory_dir, i, rotated[i]),
                             )
                             for i in range(len(rotated))
                         ]

@@ -14,9 +14,10 @@
 #   TICK_MS      ms per tick, server minimum 500 (default 500)
 #   AUCTION_SEC  seconds per auction round       (default 3)
 #   BALANCE      starting balance                (default 100000)
-#   SEATS_COUNT  number of player seats (2..30)  (default 8, or auto-expanded to arg count / 20 with PRESET=sparring20)
-#   PRESET       optional preset: sparring20     (fills up to 20 seats with playbot, personas, naive, and spicebot copies)
+#   SEATS_COUNT  number of player seats (2..30)  (default 8, or auto-expanded to arg count / 20 with PRESET)
+#   PRESET       optional preset: sparring20 or league2 (20-seat strategy comparison)
 #   MAP_FILE     optional map ZIP or YAML folder (e.g. ../tools/maps/comp40.zip)
+#   MEMORY_DIR   optional dir: gives each non-naive spicebot seat its own --memory "$MEMORY_DIR/seat$i.json"
 #   LABEL        name of the logs folder         (default a timestamp)
 #   EXTRA_ARGS   extra flags for every spicebot  (e.g. "--snipe-frac 0.3")
 #
@@ -33,6 +34,7 @@ AUCTION_SEC=${AUCTION_SEC:-3}
 BALANCE=${BALANCE:-100000}
 PRESET=${PRESET:-}
 MAP_FILE=${MAP_FILE:-}
+MEMORY_DIR=${MEMORY_DIR:-}
 LABEL=${LABEL:-$(date +%Y%m%d-%H%M%S)}
 EXTRA_ARGS=${EXTRA_ARGS:-}
 
@@ -45,6 +47,14 @@ if [ "$PRESET" = "sparring20" ]; then
     SEATS+=("${SPARRING_FILL[$((idx % ${#SPARRING_FILL[@]}))]}")
     idx=$((idx + 1))
   done
+elif [ "$PRESET" = "league2" ]; then
+  SEATS_COUNT=${SEATS_COUNT:-20}
+  LEAGUE2_FILL=(best.json best.json auction-v2.json auction-v2.json combo.json combo.json two-phase.json two-phase.json clod-supply.json clod-supply.json shark shark sniper sniper hoarder warrior naive naive playbot playbot)
+  idx=0
+  while [ ${#SEATS[@]} -lt "$SEATS_COUNT" ]; do
+    SEATS+=("${LEAGUE2_FILL[$((idx % ${#LEAGUE2_FILL[@]}))]}")
+    idx=$((idx + 1))
+  done
 else
   default_seats=8
   if [ ${#SEATS[@]} -gt "$default_seats" ]; then
@@ -55,6 +65,9 @@ else
 fi
 
 mkdir -p bin "logs/$LABEL"
+if [ -n "$MEMORY_DIR" ]; then
+  mkdir -p "$MEMORY_DIR"
+fi
 echo "Building spicebot..."
 go build -o bin/spicebot ./cmd/bot
 
@@ -115,6 +128,10 @@ PIDS=()
 for i in "${!SEATS[@]}"; do
   st=${SEATS[$i]}
   log="logs/$LABEL/seat$i-$(basename "$st").log"
+  MEM_ARGS=()
+  if [ -n "$MEMORY_DIR" ]; then
+    MEM_ARGS=(--memory "$MEMORY_DIR/seat$i.json")
+  fi
   if [ "$st" = "playbot" ] || [ "$st" = "playbot-fixed" ]; then
     PLAYBOT_DUR=$(( TICKS / 10 ))
     [ "$PLAYBOT_DUR" -lt 2 ] && PLAYBOT_DUR=2
@@ -127,16 +144,16 @@ for i in "${!SEATS[@]}"; do
     bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy naive --contract-dur "$NAIVE_DUR" > "$log" 2>&1 &
   elif [[ "$st" =~ ^(shark|sniper|hoarder|warrior)$ ]]; then
     # shellcheck disable=SC2086
-    bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --persona "$st" --playing-ticks "$TICKS" $EXTRA_ARGS > "$log" 2>&1 &
+    bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --persona "$st" --playing-ticks "$TICKS" "${MEM_ARGS[@]}" $EXTRA_ARGS > "$log" 2>&1 &
   elif [ "$st" = old ]; then
     "${OLD_BIN:?set OLD_BIN to an older spicebot binary}" --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --playing-ticks "$TICKS" > "$log" 2>&1 &
   elif [[ "$st" == *.json ]]; then
     [ -f "$st" ] || st="params/$st"   # plain names are looked up in params/
     # shellcheck disable=SC2086
-    bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --params "$st" --playing-ticks "$TICKS" $EXTRA_ARGS > "$log" 2>&1 &
+    bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --params "$st" --playing-ticks "$TICKS" "${MEM_ARGS[@]}" $EXTRA_ARGS > "$log" 2>&1 &
   else
     # shellcheck disable=SC2086
-    bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy "$st" --playing-ticks "$TICKS" $EXTRA_ARGS > "$log" 2>&1 &
+    bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy "$st" --playing-ticks "$TICKS" "${MEM_ARGS[@]}" $EXTRA_ARGS > "$log" 2>&1 &
   fi
   PIDS+=($!)
 done
