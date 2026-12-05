@@ -78,3 +78,15 @@ func TestAdaptPremium(t *testing.T) {
 		t.Fatalf("idle: got %v", got)
 	}
 }
+
+func TestShareOfFree(t *testing.T) {
+	if shareOfFree(100, 0) != 100 || shareOfFree(100, 0.5) != 50 || shareOfFree(1, 0.5) != 1 {
+		t.Fatal("shareOfFree")
+	}
+}
+
+func TestReserveDur(t *testing.T) {
+	if reserveDur(5, 50, 0) != 5 || reserveDur(5, 50, 0.4) != 20 || reserveDur(5, 6, 0.4) != 5 {
+		t.Fatal("reserveDur")
+	}
+}

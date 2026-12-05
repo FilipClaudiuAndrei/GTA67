@@ -255,10 +255,14 @@ func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) 
 	}
 	uStore := units(cust, a.ShelfCapacity)
 	uAvg := units(avgCust, 0)
+	resDur := reserveDur(s.cfg.P.InitDuration, D, s.cfg.P.AucReserveDurFrac)
 	wc := func(u float64) float64 {
-		return u * e.cMin * float64(s.cfg.P.InitDuration) * s.cfg.P.ReserveSafety
+		return u * e.cMin * float64(resDur) * s.cfg.P.ReserveSafety
 	}
 	reserve := wc(uStore) + float64(slotsLeft-1)*wc(uAvg)
+	if s.cfg.P.AucKeepWon {
+		reserve += float64(wins[snap.TeamName]) * wc(uAvg) // first stock of stores already won
+	}
 	budget := float64(bal) - reserve
 	if panicDNQ && bal > 0 {
 		// Never let working-capital reserve force a 0 bid when we have no store yet
@@ -643,4 +647,13 @@ func withMarketPrior(rate float64, n int, m learn.MarketMemory, startBal int64, 
 	}
 	prior := m.RateFrac * float64(startBal)
 	return (prior*float64(weight) + rate*float64(n)) / float64(weight+n), n + weight
+}
+
+// reserveDur: ticks of first stock the auction keeps cash for. Our first contracts are
+// prepaid for much longer than InitDuration, so optionally size it from D.
+func reserveDur(initDur, D int, frac float64) int {
+	if frac <= 0 {
+		return initDur
+	}
+	return max(initDur, int(math.Ceil(frac*float64(D))))
 }

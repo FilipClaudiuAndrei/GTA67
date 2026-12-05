@@ -101,7 +101,8 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 			}
 			chunkDur = qd
 		} else {
-			qty = minInt(qty, sp.CapacityPerTick-sp.UsedCapacity-supply.ordered[sp.Id])
+			free := sp.CapacityPerTick - sp.UsedCapacity - supply.ordered[sp.Id]
+			qty = minInt(qty, shareOfFree(free, p.SupFreeShare))
 		}
 		contested := supply.rushing[sp.Id] || supply.queuedAt[sp.Id]
 		price := offerPrice(sp.PricePerUnit, full, supply.queuedAt[sp.Id], p)
@@ -248,6 +249,15 @@ func adaptPremium(cur, stuckEMA, subEMA, base, maxP float64) float64 {
 		cur *= 0.9
 	}
 	return math.Max(base/4, math.Min(maxP, cur))
+}
+
+// shareOfFree: a queued order activates only if its WHOLE quantity fits, and rivals order
+// from the same free capacity in the same tick, so ask for only part of it (at least 1).
+func shareOfFree(free int, share float64) int {
+	if share <= 0 || share >= 1 {
+		return free
+	}
+	return max(1, min(free, int(float64(free)*share)))
 }
 
 func cheapest(sups []client.Supplier) *client.Supplier {
