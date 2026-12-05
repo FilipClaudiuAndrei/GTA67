@@ -63,13 +63,26 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 		if p.SupSplitOrders {
 			want = 1
 		}
-		sp := cheapestFree(sups, supply.ordered, want)
+		pick := cheapestFree
+		if p.SupEffectivePick && p.SupRushPremium > 0 {
+			contested := map[int64]bool{}
+			for id, v := range supply.rushing {
+				contested[id] = contested[id] || v
+			}
+			for id, v := range supply.queuedAt {
+				contested[id] = contested[id] || v
+			}
+			pick = func(sups []client.Supplier, ordered map[int64]int, want int) *client.Supplier {
+				return cheapestEffective(sups, ordered, want, contested, p.SupRushPremium)
+			}
+		}
+		sp := pick(sups, supply.ordered, want)
 		if p.SupContractBudget > 0 {
 			// Bundle a store's demand when possible, while retaining the legacy
 			// chunk as a fallback when splitting is disabled.
 			if p.SupSplitOrders {
 				qty = need
-			} else if whole := cheapestFree(sups, supply.ordered, need); whole != nil {
+			} else if whole := pick(sups, supply.ordered, need); whole != nil {
 				qty, sp = need, whole
 			}
 		}
@@ -157,6 +170,56 @@ func cheapestFree(sups []client.Supplier, ordered map[int64]int, want int) *clie
 		}
 	}
 	return nil
+}
+
+// cheapestEffective is cheapestFree ranked by the price we would really offer: list,
+// or list*(1+premium) where the supplier is contested (rush, or our order got stuck there).
+// A slightly dearer supplier with free capacity can beat a cheap one that queues us.
+func cheapestEffective(sups []client.Supplier, ordered map[int64]int, want int, contested map[int64]bool, premium float64) *client.Supplier {
+	eff := func(sp client.Supplier) float64 {
+		if contested[sp.Id] {
+			return math.Ceil(float64(sp.PricePerUnit) * (1 + premium))
+		}
+		return float64(sp.PricePerUnit)
+	}
+	free := func(sp client.Supplier) int { return sp.CapacityPerTick - sp.UsedCapacity - ordered[sp.Id] }
+	sorted := append([]client.Supplier{}, sups...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if ei, ej := eff(sorted[i]), eff(sorted[j]); ei != ej {
+			return ei < ej
+		}
+		return free(sorted[i]) > free(sorted[j])
+	})
+	for i := range sorted {
+		if free(sorted[i]) >= want {
+			return &sorted[i]
+		}
+	}
+	return nil
+}
+
+// recentlyStuck: suppliers where one of our contracts got stuck QUEUED in the last mem ticks.
+func recentlyStuck(stuckAt map[int64]int64, t int64, mem int) map[int64]bool {
+	out := map[int64]bool{}
+	if mem <= 0 {
+		return out
+	}
+	for id, at := range stuckAt {
+		if t-at <= int64(mem) {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// withQueued counts queued demand as used capacity: queued contracts activate before
+// ours unless we offer more, so that capacity is not really free.
+func withQueued(sups []client.Supplier) []client.Supplier {
+	out := append([]client.Supplier(nil), sups...)
+	for i := range out {
+		out[i].UsedCapacity = min(out[i].CapacityPerTick, out[i].UsedCapacity+out[i].QueuedQuantity)
+	}
+	return out
 }
 
 func cheapest(sups []client.Supplier) *client.Supplier {

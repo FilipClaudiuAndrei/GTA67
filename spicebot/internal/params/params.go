@@ -82,6 +82,10 @@ type Params struct {
 	SupProtectShelf    bool    // reserve space for deliveries even if sales stop
 	SupTickBudget      bool    // one stock budget per tick (cash*CashForStock), shared across stores
 	SupOverflowCancel  float64 // shelf fill ratio at which we cancel the longest active contract of that store (0 = off)
+	SupStuckMemory     int     // ticks to remember a supplier where our contract got stuck QUEUED; it counts as contested (0 = off)
+	SupStuckAfter      int     // cancel a contract still QUEUED this many ticks after submit (0 = 2, the old rule)
+	SupEffectivePick   bool    // pick the supplier with the lowest price we would really offer (list, or list+premium where contested)
+	SupQueueAware      bool    // count a supplier's queuedQuantity (if the server exposes it) as used capacity
 
 	// Pricing (Ana)
 	PrcDamped          bool
@@ -172,6 +176,8 @@ func clampLoadedParams(path string, p *Params) {
 	clampF("SupRushPremium", &p.SupRushPremium, 0, 1, def.SupRushPremium)
 	clampF("SupQuietDuration", &p.SupQuietDuration, 0, 1, def.SupQuietDuration)
 	clampF("SupOverflowCancel", &p.SupOverflowCancel, 0, 1, def.SupOverflowCancel)
+	p.SupStuckMemory = max(0, p.SupStuckMemory)
+	p.SupStuckAfter = max(0, p.SupStuckAfter)
 
 	// Auction bidding
 	clampF("BidStep", &p.BidStep, 0.01, 1.0, def.BidStep)

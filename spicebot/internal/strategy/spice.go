@@ -77,6 +77,7 @@ type SpiceStrategy struct {
 	rivalPricesVisible bool
 	supplyPrevious     map[int64]int
 	supplySubmitted    int
+	stuckAt            map[int64]int64 // SupStuckMemory: supplier -> last tick one of our contracts was stuck QUEUED there
 }
 
 // NewSpice creates the strategy.
@@ -246,6 +247,9 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 	if len(sups) == 0 {
 		return
 	}
+	if s.cfg.P.SupQueueAware {
+		sups = withQueued(sups)
+	}
 	rushing, observed := supplierRush(sups, s.supplyPrevious, s.cfg.P.SupRushThreshold)
 	if freshSuppliers {
 		s.supplyPrevious = observed
@@ -296,14 +300,29 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 
 	// Cancel first, so the order logic sees the real pipeline.
 	cancelled := map[int64]bool{}
+	stuckAfter, stuckLeft := int64(2), int64(2)
+	if s.cfg.P.SupStuckAfter > 0 {
+		// An unstarted contract that expires refunds nothing; a cancel refunds 80%.
+		stuckAfter, stuckLeft = int64(s.cfg.P.SupStuckAfter), 1
+	}
 	for _, c := range snap.Contracts {
 		submitted := c.EndTick - int64(c.DurationTicks)
 		switch {
 		case c.Status == "ACTIVE" && !rushing[c.SupplierId] && s.cfg.P.CancelAndRoll && c.DurationTicks >= 3 && t == c.EndTick-1 && c.EndTick <= T:
 			cancelled[c.ContractId] = true // doc 2.1 cancel-and-roll
-		case c.Status == "QUEUED" && t >= submitted+2 && c.EndTick-t > 2:
+		case c.Status == "QUEUED" && t >= submitted+stuckAfter && c.EndTick-t > stuckLeft:
 			cancelled[c.ContractId] = true // stuck in the queue: take 80% back
+			if s.cfg.P.SupStuckMemory > 0 {
+				if s.stuckAt == nil {
+					s.stuckAt = map[int64]int64{}
+				}
+				s.stuckAt[c.SupplierId] = t
+				slog.Info("contracts: stuck in queue", "supplier", c.SupplierId, "contract", c.ContractId, "qty", c.QuantityPerTick, "price", c.OfferedPrice)
+			}
 		}
+	}
+	for sid := range recentlyStuck(s.stuckAt, t, s.cfg.P.SupStuckMemory) {
+		rushing[sid] = true
 	}
 	if s.cfg.P.SupOverflowCancel > 0 {
 		for _, st := range snap.MyStores {

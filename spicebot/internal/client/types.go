@@ -110,6 +110,7 @@ type Supplier struct {
 	PricePerUnit    int64  `json:"pricePerUnit"`
 	CapacityPerTick int    `json:"capacityPerTick"`
 	UsedCapacity    int    `json:"usedCapacity"`
+	QueuedQuantity  int    `json:"queuedQuantity"` // only when the game exposes queued demand
 }
 
 // TeamInfo is returned by GET /teams/me.
