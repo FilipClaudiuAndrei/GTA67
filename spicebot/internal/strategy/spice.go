@@ -58,6 +58,7 @@ type SpiceStrategy struct {
 	nextBidAt          time.Time
 	myBid              map[int64]int64 // roundId -> our last accepted bid (snapshots can be ~250 ms stale)
 	roundMs            int64           // auction round length, learned from the longest time-left seen
+	auc                aucState        // auction v2 state (auction.go)
 	prof               *learn.Profiler
 	pending            []sub             // submitted contracts not yet in the snapshot
 	mult               map[int64]float64 // zone price reader: price multiplier per store

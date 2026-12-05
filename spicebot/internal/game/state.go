@@ -33,6 +33,7 @@ type State struct {
 	Zones        []client.ZoneStat   // latest zone-stats (PLAYING only)
 	StoreZones   map[string][]string // store name -> zone names, learned from auction events
 	RoundWinners map[string]string   // store name -> leader when its round closed ("" = no bids)
+	RoundPrices  map[string]int64    // store name -> winning bid when its round closed
 	OpenSeen     map[string]bool     // store names whose round has been seen
 
 	// Optional hooks for the opponent profiler; called on the SSE goroutine.
@@ -50,6 +51,7 @@ func New(teamName string, balance int64, suppliers []client.Supplier) *State {
 		ActiveAuctions: make(map[int64]*client.AuctionEvent),
 		StoreZones:     make(map[string][]string),
 		RoundWinners:   make(map[string]string),
+		RoundPrices:    make(map[string]int64),
 		OpenSeen:       make(map[string]bool),
 	}
 }
@@ -100,6 +102,7 @@ func (s *State) Apply(ev client.Event) {
 		}
 		if a.Status == "CLOSED" {
 			s.RoundWinners[a.StoreName] = a.CurrentLeader
+			s.RoundPrices[a.StoreName] = a.CurrentHighBid
 			// FIX: count a store as won only when its round closes with us as
 			// the leader. The original counted every round where we were ever
 			// the leader, even if we were outbid later.
@@ -145,6 +148,7 @@ func (s *State) Snapshot() Snapshot {
 		Zones:          append([]client.ZoneStat{}, s.Zones...),
 		StoreZones:     copyMapS(s.StoreZones),
 		RoundWinners:   copyMap(s.RoundWinners),
+		RoundPrices:    copyMapI(s.RoundPrices),
 		RoundsSeen:     len(s.OpenSeen),
 	}
 }
@@ -181,5 +185,14 @@ type Snapshot struct {
 	Zones          []client.ZoneStat
 	StoreZones     map[string][]string
 	RoundWinners   map[string]string
+	RoundPrices    map[string]int64
 	RoundsSeen     int
+}
+
+func copyMapI(m map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }

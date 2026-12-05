@@ -6,6 +6,8 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"sort"
+	"sync"
 	"time"
 
 	"github.com/hackathon/playbot/internal/client"
@@ -14,7 +16,11 @@ import (
 )
 
 func (s *SpiceStrategy) auctionLoop(ctx context.Context) {
-	tk := time.NewTicker(100 * time.Millisecond)
+	period := 100 * time.Millisecond
+	if s.cfg.P.AucPollMs > 0 {
+		period = time.Duration(s.cfg.P.AucPollMs) * time.Millisecond
+	}
+	tk := time.NewTicker(period)
 	defer tk.Stop()
 	var lastWorld time.Time
 	for {
@@ -31,12 +37,18 @@ func (s *SpiceStrategy) auctionLoop(ctx context.Context) {
 			lastWorld = time.Now()
 			s.refreshWorld(ctx)
 			s.setOpeningPrices(ctx)
+			if s.cfg.P.AucRivalBudget {
+				s.refreshRivalCash(ctx)
+			}
 		}
 		if len(snap.ActiveAuctions) == 0 || s.getWorld() == nil {
 			continue
 		}
 		for _, a := range snap.ActiveAuctions {
 			if a != nil && a.Status != "CLOSED" {
+				if s.cfg.P.AucMarket && !s.auc.valued(a.StoreName) {
+					s.maxBid(snap, a) // records the store's relative score for the market rate
+				}
 				s.maybeBid(ctx, snap, a)
 			}
 		}
@@ -64,6 +76,14 @@ func (s *SpiceStrategy) maybeBid(ctx context.Context, snap game.Snapshot, a *cli
 	if left > snipeWindow(s.roundMs, cooldown, s.cfg.P) || left <= 0 || now.Before(s.nextBidAt) {
 		return
 	}
+	finalShot := left <= cooldown+s.cfg.P.LastShotMarginMs
+	if s.cfg.P.AucTiming {
+		var skip bool
+		finalShot, skip = shotPlan(left, cooldown, s.auc.rtt(), s.cfg.P.AucFinalMs)
+		if skip {
+			return // a bid now would put us in cooldown over our final shot
+		}
+	}
 	maxBid := s.maxBid(snap, a)
 	if maxBid <= a.CurrentHighBid {
 		return
@@ -73,7 +93,7 @@ func (s *SpiceStrategy) maybeBid(ctx context.Context, snap game.Snapshot, a *cli
 		step = 1
 	}
 	amount := a.CurrentHighBid + step
-	if left <= cooldown+s.cfg.P.LastShotMarginMs { // last realistic shot: a big jump, still capped by our ceiling
+	if finalShot { // last realistic shot: a big jump, still capped by our ceiling
 		jump := a.CurrentHighBid + int64(float64(a.CurrentHighBid)*s.cfg.P.LastShotJump) + step
 		if jump > amount {
 			amount = jump
@@ -88,9 +108,16 @@ func (s *SpiceStrategy) maybeBid(ctx context.Context, snap game.Snapshot, a *cli
 	if amount <= a.CurrentHighBid {
 		return
 	}
-	s.nextBidAt = now.Add(time.Duration(cooldown+50) * time.Millisecond)
-	slog.Info("auction: bid", "store", a.StoreName, "amount", amount, "high", a.CurrentHighBid, "max", maxBid, "msLeft", left)
-	if err := s.client.PlaceBid(ctx, a.RoundId, amount); err != nil {
+	pad := int64(50)
+	if s.cfg.P.AucTiming {
+		pad = 10
+	}
+	s.nextBidAt = now.Add(time.Duration(cooldown+pad) * time.Millisecond)
+	slog.Info("auction: bid", "store", a.StoreName, "amount", amount, "high", a.CurrentHighBid, "max", maxBid, "msLeft", left, "final", finalShot)
+	sent := time.Now()
+	err := s.client.PlaceBid(ctx, a.RoundId, amount)
+	s.auc.observeRTT(time.Since(sent))
+	if err != nil {
 		slog.Warn("auction: bid failed", "err", err)
 		return
 	}
@@ -251,6 +278,9 @@ func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) 
 		rel = cust / avgCust
 	}
 
+	rel = shrinkRel(rel, s.cfg.P.AucShrink)
+	s.auc.setRel(a.StoreName, rel)
+
 	var q float64
 	switch s.cfg.Style {
 	case "A":
@@ -289,6 +319,8 @@ func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) 
 	if panicDNQ {
 		q = math.Max(q, 1.0)
 	}
+	ramp := dnqRamp(wins[snap.TeamName], closed, nStores, s.cfg.P.AucDNQFrac, s.cfg.P.AucDNQRamp)
+	q *= ramp
 
 	bid := perSlot * q * s.cfg.P.BidAggression
 	if slotsLeft > 1 {
@@ -301,6 +333,20 @@ func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) 
 	}
 	value := uStore * (e.pStar - e.cEff) * math.Max(0, float64(T-2))
 	bid = math.Min(bid, s.cfg.P.ValueCap*value)
+
+	// Contrarian: don't pay more than rivals have been paying for similar stores,
+	// unless we risk finishing without a store.
+	if s.cfg.P.AucMarket && !panicDNQ && ramp <= 1 {
+		if rate, n := marketRate(snap.RoundPrices, snap.RoundWinners, s.auc.rels(), snap.TeamName); n >= s.cfg.P.AucMarketMin {
+			bid = math.Min(bid, math.Max(float64(set.MinBid), s.cfg.P.AucMarketMult*rate*rel))
+		}
+	}
+	// Nobody can outbid the richest rival that still has a free slot.
+	if s.cfg.P.AucRivalBudget {
+		if c, ok := rivalBudgetCap(s.auc.rivalCash(), wins, capStores, snap.TeamName); ok {
+			bid = math.Min(bid, math.Max(float64(set.MinBid), float64(c+1)))
+		}
+	}
 	return bid, set
 }
 
@@ -337,4 +383,167 @@ func zoneStoreCounts(zones []client.WorldZone) map[string]int {
 		}
 	}
 	return m
+}
+
+// aucState is the auction v2 state: bid round-trip time, the relative score of every
+// store we valued, and rival cash from the leaderboard.
+type aucState struct {
+	mu     sync.Mutex
+	rttMs  float64
+	relBy  map[string]float64
+	cashBy map[string]int64
+}
+
+func (a *aucState) observeRTT(d time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ms := float64(d.Milliseconds())
+	if a.rttMs == 0 {
+		a.rttMs = ms
+	} else {
+		a.rttMs = 0.7*a.rttMs + 0.3*ms
+	}
+}
+
+func (a *aucState) rtt() float64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.rttMs
+}
+
+func (a *aucState) setRel(store string, rel float64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.relBy == nil {
+		a.relBy = map[string]float64{}
+	}
+	if _, ok := a.relBy[store]; !ok { // first valuation, before the round's own events skew it
+		a.relBy[store] = rel
+	}
+}
+
+func (a *aucState) valued(store string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.relBy[store]
+	return ok
+}
+
+func (a *aucState) rels() map[string]float64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make(map[string]float64, len(a.relBy))
+	for k, v := range a.relBy {
+		out[k] = v
+	}
+	return out
+}
+
+func (a *aucState) rivalCash() map[string]int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cashBy == nil {
+		return nil
+	}
+	out := make(map[string]int64, len(a.cashBy))
+	for k, v := range a.cashBy {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *SpiceStrategy) refreshRivalCash(ctx context.Context) {
+	if s.client == nil {
+		return
+	}
+	lb, err := s.client.GetLeaderboard(ctx)
+	if err != nil || len(lb) == 0 {
+		return
+	}
+	m := make(map[string]int64, len(lb))
+	for _, e := range lb {
+		m[e.TeamName] = e.Balance
+	}
+	s.auc.mu.Lock()
+	s.auc.cashBy = m
+	s.auc.mu.Unlock()
+}
+
+// shotPlan decides whether this bid is the final shot, and whether to skip it because the
+// cooldown it starts would still be running when the final shot is due.
+func shotPlan(left, cooldown int64, rttMs float64, finalMs int64) (final, skip bool) {
+	f := float64(finalMs)
+	if 2*rttMs > f {
+		f = 2 * rttMs
+	}
+	if float64(left) <= f {
+		return true, false
+	}
+	return false, float64(left-cooldown) < f
+}
+
+// shrinkRel pulls an extreme relative score toward the map average (1).
+func shrinkRel(rel, k float64) float64 {
+	if k >= 1 || rel <= 0 {
+		return rel
+	}
+	return 1 + k*(rel-1)
+}
+
+// dnqRamp raises the bid cap once frac of the rounds closed and we still own no store:
+// linearly from 1 to 1+ramp when every round is gone.
+func dnqRamp(myWins, closed, nStores int, frac, ramp float64) float64 {
+	if frac <= 0 || myWins > 0 || nStores <= 0 {
+		return 1
+	}
+	start := frac * float64(nStores)
+	if float64(closed) < start {
+		return 1
+	}
+	span := math.Max(1, float64(nStores)-start)
+	return 1 + ramp*math.Min(1, (float64(closed)-start)/span)
+}
+
+// marketRate is the median price rivals paid per unit of relative score, over closed
+// rounds won by someone else whose store we valued.
+func marketRate(prices map[string]int64, winners map[string]string, rel map[string]float64, me string) (float64, int) {
+	var r []float64
+	for store, who := range winners {
+		if who == "" || who == me {
+			continue
+		}
+		p, okP := prices[store]
+		v, okV := rel[store]
+		if !okP || !okV || v <= 0 || p <= 0 {
+			continue
+		}
+		r = append(r, float64(p)/v)
+	}
+	if len(r) == 0 {
+		return 0, 0
+	}
+	sort.Float64s(r)
+	m := r[len(r)/2]
+	if len(r)%2 == 0 {
+		m = (r[len(r)/2-1] + r[len(r)/2]) / 2
+	}
+	return m, len(r)
+}
+
+// rivalBudgetCap is the most any rival that can still win a store could bid: the cash of the
+// richest team other than us below the store cap. ok is false without leaderboard data.
+func rivalBudgetCap(cash map[string]int64, wins map[string]int, capStores int, me string) (int64, bool) {
+	if len(cash) == 0 {
+		return 0, false
+	}
+	var best int64
+	for team, c := range cash {
+		if team == me || wins[team] >= capStores {
+			continue
+		}
+		if c > best {
+			best = c
+		}
+	}
+	return best, true
 }
