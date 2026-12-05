@@ -26,8 +26,8 @@ Design to implement: `.planning/competition-strategy-design.md` (approved by Anc
 | Worker | Owns | Design sections |
 |---|---|---|
 | Claude | `auction.go`, `internal/game/state.go`, `internal/learn/profiler.go`, `internal/learn/memory*.go`; review + merge | 1, 2, 3b (auction), 3c rival budgets, memory between games |
-| Codex 1 | `supply.go` (+ new `supply_*_test.go`) | 3 supplier loops, 3b supplier queue at tick 1, order splitting, items 3-4 |
-| Codex 2 | `pricing.go`, new `internal/learn/rivals.go` (+ tests) | 3 price loop, 3c level 2 (rival sheet: prices, suppliers), solo-zone pricing |
+| Codex 1 (Claudiu) | `supply.go` (+ new `supply_*_test.go`) | 3 supplier loops, 3b supplier queue at tick 1, order splitting, items 3-4 |
+| Codex 2 (Ana) | `pricing.go`, new `internal/learn/rivals.go` (+ tests) | 3 price loop, 3c level 2 (rival sheet: prices, suppliers), solo-zone pricing |
 | Antigravity | `tools/`, `spicebot/scripts/`, `tools/maps/` | 4: 40-store map, 20 seats, league run 2 TONIGHT; cross-review |
 Shared files, touch minimally: `spice.go` (OnTick wiring only), `internal/params/params.go` (append new fields at the END of `Params`, prefixed by area: `Auc*`, `Sup*`, `Prc*`; defaults = current behaviour), `internal/client/types.go` (append fields only).
 
