@@ -1649,6 +1649,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--spicebot-args", default="", help="Extra CLI flags passed to spicebot")
     p.add_argument("--out-dir", default="tools/results", help="Base output directory for CSVs and logs")
     p.add_argument("--run-id", default="", help="Optional run identifier (default: timestamp)")
+    p.add_argument("--game-numbers", type=int, nargs="+", help="Run selected game numbers for one lineup")
     p.add_argument(
         "--skip-store-detail",
         action="store_true",
@@ -1752,6 +1753,10 @@ def main() -> int:
                     stores_writer.writerow(STORES_HEADER)
 
                 tasks = build_game_schedule(matchups, args.games, rotate=not args.no_rotate)
+                if args.game_numbers:
+                    if len(matchups) != 1 or not set(args.game_numbers) <= set(range(1, args.games + 1)):
+                        raise ValueError("--game-numbers requires one lineup and numbers within --games")
+                    tasks = [task for task in tasks if task[0] in args.game_numbers]
 
                 def _worker(task: tuple[int, str, list[BotSpec]]) -> list[dict[str, Any]]:
                     g_idx, m_label, rotated = task

@@ -67,6 +67,25 @@ def section(name, rows, expected_games):
     return "\n".join(lines)
 
 
+def saved_matches(out, scenario, games):
+    matches = {}
+    for folder in sorted(out.iterdir()):
+        if folder.name != scenario and not folder.name.startswith(scenario + "-retry-"):
+            continue
+        path = folder / "scores.csv"
+        if not path.is_file():
+            continue
+        by_game = {}
+        with path.open(newline="", encoding="utf-8") as file:
+            for row in csv.DictReader(file):
+                if row.get("ticks_logged") == "500":
+                    by_game.setdefault(int(row["game_index"]), []).append(row)
+        for game, rows in by_game.items():
+            if 1 <= game <= games and len(rows) == 20 and len({row["seat_index"] for row in rows}) == 20:
+                matches.setdefault(game, rows)
+    return matches
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id")
@@ -77,8 +96,12 @@ def main():
     parser.add_argument("--server-jar", required=True, type=Path)
     parser.add_argument("--server", default="http://127.0.0.1:18850")
     parser.add_argument("--servers", type=int, default=4)
+    parser.add_argument("--games-per-scenario", type=int, default=7)
+    parser.add_argument("--resume", action="store_true", help="Preserve and reuse completed games")
     parser.add_argument("--smoke", action="store_true", help="Run one full-size game")
     args = parser.parse_args()
+    if args.games_per_scenario < 1:
+        parser.error("--games-per-scenario must be positive")
     if not args.run_id or not args.run_id.replace("-", "_").isidentifier():
         parser.error("Use a run ID made of letters, numbers, underscores or hyphens")
     alternate_maps = [path.resolve() for path in args.held_out_map]
@@ -87,11 +110,12 @@ def main():
     if any(not path.is_file() or path.name == "comp40.zip" for path in alternate_maps):
         parser.error("Provide held-out map ZIPs other than comp40.zip")
     main_map = ROOT / "tools/maps/comp40.zip"
-    runs = [(name, name, lineup, main_map, 5) for name, lineup in SCENARIOS.items()]
-    games_per_map, extra_games = divmod(5, len(alternate_maps))
+    runs = [(name, name, lineup, main_map, args.games_per_scenario) for name, lineup in SCENARIOS.items()]
+    games_per_map, extra_games = divmod(args.games_per_scenario, len(alternate_maps))
     for index, map_file in enumerate(alternate_maps):
         games = games_per_map + (index < extra_games)
-        runs.append((f"held-out-{index + 1}", "held-out", SCENARIOS["mixed"], map_file, games))
+        if games:
+            runs.append((f"held-out-{index + 1}", "held-out", SCENARIOS["mixed"], map_file, games))
     if args.smoke:
         runs = [("smoke", "smoke", SCENARIOS["head-to-head"], main_map, 1)]
     finalists = []
@@ -101,8 +125,13 @@ def main():
         finalists += ["--external-spicebot", label, str(binary), str(preset)]
         inputs[label] = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in (binary, preset)}
     out = ROOT / "tools/results" / args.run_id
-    out.mkdir(parents=True, exist_ok=False)
-    (out / "finalists.json").write_text(json.dumps(inputs, indent=2) + "\n", encoding="utf-8")
+    manifest = out / "finalists.json"
+    if args.resume:
+        if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")) != inputs:
+            parser.error("Resume requires the original finalists and unchanged presets")
+    else:
+        out.mkdir(parents=True, exist_ok=False)
+        manifest.write_text(json.dumps(inputs, indent=2) + "\n", encoding="utf-8")
     scenario_rows = {}
     scenario_counts = {}
     for name, scenario, opponents, map_file, games in runs:
@@ -110,20 +139,33 @@ def main():
         parts = opponents.split(",")
         midpoint = len(parts) // 2
         lineup = ",".join(["@claudiu", *parts[:midpoint], "@anca", *parts[midpoint:]])
-        subprocess.run(
-            [
-                sys.executable, "tools/loop_runner.py", "--out-dir", str(out), "--run-id", name,
-                "--server", args.server, "--servers", str(min(games, args.servers)),
-                "--server-jar", str(args.server_jar.resolve()), "--map-file", str(map_file),
-                "--games", str(games), "--seats", "20", "--playing-ticks", "500",
-                "--tick-ms", "500", "--auction-round-seconds", "2", "--game-timeout", "1800",
-                "--skip-store-detail", "--playbot-dir", "playbot",
-                "--spicebot-args=--playing-ticks=500", "--lineup", lineup, *finalists,
-            ],
-            cwd=ROOT, check=True,
-        )
-        with (out / name / "scores.csv").open(newline="", encoding="utf-8") as file:
-            scenario_rows.setdefault(scenario, []).extend(csv.DictReader(file))
+        existing = saved_matches(out, name, games)
+        missing = [g for g in range(1, games + 1) if g not in existing]
+        attempt = name
+        retry = 1
+        while (out / attempt).exists():
+            attempt = f"{name}-retry-{retry:03}"
+            retry += 1
+        if missing:
+            print(f"{name}: retaining {len(existing)} games, running {missing}", flush=True)
+            subprocess.run(
+                [
+                    sys.executable, "-B", "tools/loop_runner.py", "--out-dir", str(out), "--run-id", attempt,
+                    "--server", args.server, "--servers", str(min(len(missing), args.servers)),
+                    "--server-jar", str(args.server_jar.resolve()), "--map-file", str(map_file),
+                    "--games", str(games), "--seats", "20", "--playing-ticks", "500",
+                    "--tick-ms", "500", "--auction-round-seconds", "2", "--game-timeout", "1800",
+                    "--skip-store-detail", "--playbot-dir", "playbot",
+                    "--spicebot-args=--playing-ticks=500", "--lineup", lineup, *finalists,
+                    "--game-numbers", *map(str, missing),
+                ],
+                cwd=ROOT, check=True,
+            )
+        matches = saved_matches(out, name, games)
+        if len(matches) != games:
+            raise ValueError(f"{name}: expected {games} completed games, found {len(matches)}")
+        for rows in matches.values():
+            scenario_rows.setdefault(scenario, []).extend(rows)
         scenario_counts[scenario] = scenario_counts.get(scenario, 0) + games
     combined = [row for rows in scenario_rows.values() for row in rows]
     sections = [section("Overall", combined, sum(scenario_counts.values()))]

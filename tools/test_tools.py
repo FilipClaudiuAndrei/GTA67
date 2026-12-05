@@ -15,6 +15,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import tournament  # noqa: E402
 import tune  # noqa: E402
+import championship  # noqa: E402
+
+
+class TestChampionshipResume(unittest.TestCase):
+    def test_completed_games_survive_an_interrupted_attempt(self) -> None:
+        import csv
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for attempt, records in (
+                ("pricing", [(1, 20, 500), (2, 19, 500), (3, 20, 499)]),
+                ("pricing-retry-001", [(2, 20, 500)]),
+                ("auction", [(4, 20, 500)]),
+            ):
+                folder = root / attempt
+                folder.mkdir()
+                with (folder / "scores.csv").open("w", newline="", encoding="utf-8") as file:
+                    writer = csv.writer(file)
+                    writer.writerow(["game_index", "seat_index", "ticks_logged"])
+                    for game, seats, ticks in records:
+                        writer.writerows((game, seat, ticks) for seat in range(seats))
+            self.assertEqual(set(championship.saved_matches(root, "pricing", 7)), {1, 2})
 
 
 class TestTournamentLineupAndHelpers(unittest.TestCase):
