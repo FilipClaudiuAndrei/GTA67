@@ -13,3 +13,12 @@ Read `AGENTS.md` fully first, then `.planning/competition-strategy-design.md` (R
 6. Never let end-of-tick stock + active deliveries exceed shelf capacity (overflow is discarded).
 
 Coordinate with Claude: the cash reserve for stock (design section 2) is computed on the auction side; expose a pure function in supply.go `stockReserve(...)` that estimates cash needed for the first contract of a store from suppliers + shelf + D, so the auction can call it.
+
+## Git steps (exact)
+```
+git fetch origin
+git checkout -b feat/codex1-supply origin/spicebot-local   # or, if the branch exists: git checkout feat/codex1-supply && git merge origin/spicebot-local
+# ... work, test, commit ...
+git push -u origin feat/codex1-supply
+```
+Then open a pull request from `feat/codex1-supply` into `spicebot-local` on GitHub. Claude reviews it before merge.

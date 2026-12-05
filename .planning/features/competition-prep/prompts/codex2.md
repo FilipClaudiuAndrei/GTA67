@@ -12,3 +12,12 @@ Read `AGENTS.md` fully first, then `.planning/competition-strategy-design.md` (R
 5. Keep the shelf rule and the endgame price clear-down working.
 
 Do not touch the auction profiler (`learn/profiler.go`, Claude's). If you need a field from it, read it.
+
+## Git steps (exact)
+```
+git fetch origin
+git checkout -b feat/codex2-pricing origin/spicebot-local   # or, if the branch exists: git checkout feat/codex2-pricing && git merge origin/spicebot-local
+# ... work, test, commit ...
+git push -u origin feat/codex2-pricing
+```
+Then open a pull request from `feat/codex2-pricing` into `spicebot-local` on GitHub. Claude reviews it before merge.
