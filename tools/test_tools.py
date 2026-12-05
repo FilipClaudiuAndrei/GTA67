@@ -18,6 +18,27 @@ import tune  # noqa: E402
 
 
 class TestTournamentLineupAndHelpers(unittest.TestCase):
+    def test_external_finalists_use_their_own_binary_and_preset(self) -> None:
+        binaries = [Path("ours.exe"), Path("anca.exe")]
+        specs = {
+            f"@{label}": tournament.BotSpec(
+                "spicebot", "C", label, params_path=f"{label}.json", executable=binary,
+            )
+            for label, binary in zip(("claudiu", "anca"), binaries)
+        }
+        lineup = tournament.parse_lineup("@claudiu,playbot,@anca", 3, external=specs)
+        for index, binary in zip((0, 2), binaries):
+            spec = lineup[index]
+            command = tournament.build_bot_command(
+                seat=tournament.SeatAssignment(index, index, "test", "key", spec),
+                server_url="http://127.0.0.1:8080",
+                playbot_bin=None, spicebot_bin=Path("sparring.exe"),
+                playbot_extra=[], spicebot_extra=[], default_playbot_dur=50,
+                spicebot_caps=tournament.SpicebotCapabilities(),
+            )
+            self.assertEqual(command[0], str(binary))
+            self.assertEqual(command[-2:], ["--params", f"{spec.label}.json"])
+
     def test_parse_lineup_all_token_forms(self) -> None:
         lineup_str = (
             "spicebot:C,"
