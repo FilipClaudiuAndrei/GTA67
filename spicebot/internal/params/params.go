@@ -91,6 +91,7 @@ type Params struct {
 	AucReserveDurFrac  float64 // reserve sized for max(InitDuration, this fraction of max contract duration D) ticks (0 = off)
 	SupPremiumAdapt    bool    // thermostat: raise SupRushPremium while our orders get stuck in queues, lower it when they don't
 	SupPremiumMax      float64 // upper bound for the adapted premium (0 = 0.5)
+	SupMinSplitFrac    float64 // minimum split order as a fraction of this store's initial need (0 = off)
 
 	// Pricing (Ana)
 	PrcDamped          bool
@@ -185,6 +186,7 @@ func clampLoadedParams(path string, p *Params) {
 	p.SupStuckAfter = max(0, p.SupStuckAfter)
 	clampF("SupPremiumMax", &p.SupPremiumMax, 0, 1, def.SupPremiumMax)
 	clampF("SupFreeShare", &p.SupFreeShare, 0, 1, def.SupFreeShare)
+	clampF("SupMinSplitFrac", &p.SupMinSplitFrac, 0, 1, def.SupMinSplitFrac)
 	clampF("AucReserveDurFrac", &p.AucReserveDurFrac, 0, 1, def.AucReserveDurFrac)
 
 	// Auction bidding

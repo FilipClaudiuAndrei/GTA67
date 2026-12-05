@@ -49,6 +49,10 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 		return
 	}
 	p := s.cfg.P
+	minSplitOrder := 1
+	if p.SupSplitOrders {
+		minSplitOrder = max(1, int(math.Ceil(float64(need)*p.SupMinSplitFrac)))
+	}
 	storeBudget := math.Inf(1)
 	if p.SupTickBudget {
 		storeBudget = tickAllowance(supply.budget, supply.storesLeft)
@@ -58,11 +62,14 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 	if p.SupProtectShelf {
 		room = deliveryHeadroom(k, s.pending, supply.cancelled)
 	}
-	for need > 0 && supply.slots > 0 {
+	for need >= minSplitOrder && supply.slots > 0 {
 		qty := minInt(need, p.ChunkQty)
 		want := qty
 		if p.SupSplitOrders {
-			want = 1
+			want = minSplitOrder
+			if want > 1 && p.SupFreeShare > 0 && p.SupFreeShare < 1 {
+				want = int(math.Ceil(float64(want) / p.SupFreeShare))
+			}
 		}
 		pick := cheapestFree
 		if p.SupEffectivePick && p.SupRushPremium > 0 {
@@ -90,6 +97,11 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 		full := sp == nil
 		chunkDur := dur
 		if full {
+			// A small amount of free capacity is still different from a full
+			// market. Do not prepay for a queued order just to avoid a fragment.
+			if minSplitOrder > 1 && pick(sups, supply.ordered, 1) != nil {
+				break
+			}
 			sp = cheapest(sups)
 			if sp == nil || (p.QueueOverbid <= 0 && p.SupRushPremium <= 0) {
 				break
@@ -134,7 +146,7 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 				d = 3
 			}
 		}
-		if qty <= 0 || d < 3 {
+		if qty < minSplitOrder || d < 3 {
 			break
 		}
 		req := client.ContractRequest{SupplierId: sp.Id, StoreId: k.st.StoreId, QuantityPerTick: qty, OfferedPrice: price, DurationTicks: d}
