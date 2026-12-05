@@ -4,8 +4,8 @@
 - [x] Antigravity: comp40, 20 seats, league2 preset, per-seat memory
 - [x] compete.sh rehearsal + restart memory fix; COMPETE.md
 - [x] Cash fix: SupTickBudget + SupOverflowCancel; two-phase-fix.json
-- [ ] Read league2-cmp (running on PC), report
-- [ ] Replace params/competition.json (still best.json!)
+- [x] Read league2-cmp, report (league2-cmp-report.md): two-phase wins
+- [x] competition.json = two-phase-fix (0f3d7ea)
 - [ ] Brainstorm next items (low-cash queueing, post-auction reserve)
 - [ ] League/tuner tonight with two-phase-fix (after Ancusi's go)
 - [ ] Final rehearsal before game 1
