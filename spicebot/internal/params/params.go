@@ -89,6 +89,8 @@ type Params struct {
 	SupFreeShare       float64 // take at most this share of a supplier's free capacity per order, so it fits even if rivals take some (0 = off)
 	AucKeepWon         bool    // auction reserve also keeps first-stock cash for stores we already won
 	AucReserveDurFrac  float64 // reserve sized for max(InitDuration, this fraction of max contract duration D) ticks (0 = off)
+	SupBufferAdapt     bool    // thermostat per store: empty shelf -> TargetBuffer x1.15, shelf 80% full -> x0.85 (bounds 0.5x..2.5x)
+	SupCashAdapt       bool    // thermostat: raise the stock cash share while cash blocks orders for empty shelves, drift back otherwise
 	SupPremiumAdapt    bool    // thermostat: raise SupRushPremium while our orders get stuck in queues, lower it when they don't
 	SupPremiumMax      float64 // upper bound for the adapted premium (0 = 0.5)
 

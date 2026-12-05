@@ -21,15 +21,17 @@ const (
 )
 
 type supplyTick struct {
-	cash       float64
-	budget     float64 // SupTickBudget: what is left of this tick's stock budget
-	storesLeft int     // SupTickBudget: stores not yet ordered for this tick
-	ordered    map[int64]int
-	queuedAt   map[int64]bool
-	rushing    map[int64]bool
-	cancelled  map[int64]bool
-	slots      int
-	premium    float64 // supplier premium for contested suppliers (SupRushPremium, or adapted)
+	cash          float64
+	budget        float64 // SupTickBudget: what is left of this tick's stock budget
+	storesLeft    int     // SupTickBudget: stores not yet ordered for this tick
+	ordered       map[int64]int
+	queuedAt      map[int64]bool
+	rushing       map[int64]bool
+	cancelled     map[int64]bool
+	slots         int
+	stockout      bool    // SupCashAdapt: a store had an empty shelf this tick
+	budgetLimited bool    // SupCashAdapt: an order was cut by the cash budget this tick
+	premium       float64 // supplier premium for contested suppliers (SupRushPremium, or adapted)
 }
 
 // orderStock submits this tick's supplier contracts for one store.
@@ -37,8 +39,20 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 	if k.t >= k.T-2 {
 		return // a new contract could not deliver enough before the end
 	}
+	buf := s.cfg.P.TargetBuffer
+	if k.inv == 0 && k.t > 3 {
+		supply.stockout = true
+	}
+	if s.cfg.P.SupBufferAdapt {
+		if s.bufMult == nil {
+			s.bufMult = map[int64]float64{}
+		}
+		m := adaptBufMult(s.bufMult[k.st.StoreId], k.inv, k.st.ShelfCapacity, k.t)
+		s.bufMult[k.st.StoreId] = m
+		buf *= m
+	}
 	invEnd := math.Max(0, float64(k.inv+k.del1)-forecast)
-	target := forecast + (taperBuffer(s.cfg.P.TargetBuffer, k.T, k.t, k.e.D)*forecast-invEnd)/s.cfg.P.TargetSmoothing
+	target := forecast + (taperBuffer(buf, k.T, k.t, k.e.D)*forecast-invEnd)/s.cfg.P.TargetSmoothing
 	target = math.Max(0, math.Min(target, float64(k.st.ShelfCapacity)-invEnd))
 	need := int(math.Round(target)) - k.del2
 	if need < int(math.Max(3, s.cfg.P.MinOrderFrac*forecast)) {
@@ -123,11 +137,12 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 			}
 			d = min(d, int(room/int64(qty))+1)
 		}
-		budget := supply.cash * p.CashForStock
+		budget := supply.cash * s.stockShare()
 		if p.SupTickBudget {
 			budget = math.Min(storeBudget, supply.budget)
 		}
 		if cost := float64(price) * float64(qty) * float64(d); cost > budget {
+			supply.budgetLimited = true
 			d = int(budget / (float64(price) * float64(qty)))
 			if d < 3 {
 				qty = int(budget / (float64(price) * 3))
@@ -258,6 +273,33 @@ func shareOfFree(free int, share float64) int {
 		return free
 	}
 	return max(1, min(free, int(float64(free)*share)))
+}
+
+// adaptBufMult: per store thermostat on the stock buffer. An empty shelf loses sales
+// (raise 15%); a shelf 80% full risks discarded deliveries and idle cash (lower 15%).
+func adaptBufMult(m float64, inv, shelf int, t int64) float64 {
+	if m <= 0 {
+		m = 1
+	}
+	switch {
+	case inv == 0 && t > 3:
+		m *= 1.15
+	case shelf > 0 && float64(inv) >= 0.8*float64(shelf):
+		m *= 0.85
+	}
+	return math.Max(0.5, math.Min(2.5, m))
+}
+
+// adaptCashShare: while cash cuts orders for an empty shelf, prepay more (x1.1, max
+// min(0.95, 1.5*base)); otherwise drift back toward base.
+func adaptCashShare(cur, base float64, starved bool) float64 {
+	if cur <= 0 {
+		cur = base
+	}
+	if starved {
+		return math.Min(math.Min(0.95, 1.5*base), cur*1.1)
+	}
+	return math.Max(base, cur*0.97)
 }
 
 func cheapest(sups []client.Supplier) *client.Supplier {

@@ -90,3 +90,44 @@ func TestReserveDur(t *testing.T) {
 		t.Fatal("reserveDur")
 	}
 }
+
+func TestAdaptBufMult(t *testing.T) {
+	if m := adaptBufMult(0, 0, 100, 10); m != 1.15 {
+		t.Fatalf("stockout: %v", m)
+	}
+	if m := adaptBufMult(1, 90, 100, 10); m != 0.85 {
+		t.Fatalf("full: %v", m)
+	}
+	if m := adaptBufMult(1, 50, 100, 10); m != 1 {
+		t.Fatalf("band: %v", m)
+	}
+	if m := adaptBufMult(1, 0, 100, 2); m != 1 {
+		t.Fatalf("start of game: %v", m)
+	}
+	m := 1.0
+	for i := 0; i < 50; i++ {
+		m = adaptBufMult(m, 0, 100, 10)
+	}
+	if m != 2.5 {
+		t.Fatalf("cap: %v", m)
+	}
+}
+
+func TestAdaptCashShare(t *testing.T) {
+	c := adaptCashShare(0, 0.6, true)
+	if c < 0.659 || c > 0.661 {
+		t.Fatalf("rise: %v", c)
+	}
+	for i := 0; i < 50; i++ {
+		c = adaptCashShare(c, 0.6, true)
+	}
+	if c < 0.8999 || c > 0.9001 {
+		t.Fatalf("cap: %v", c)
+	}
+	for i := 0; i < 100; i++ {
+		c = adaptCashShare(c, 0.6, false)
+	}
+	if c != 0.6 {
+		t.Fatalf("back to base: %v", c)
+	}
+}
