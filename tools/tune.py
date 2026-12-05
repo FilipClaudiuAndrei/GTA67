@@ -178,12 +178,32 @@ def _persona_seat(persona: str) -> SeatPlan:
     )
 
 
-def _default_spice_seat() -> SeatPlan:
+def _default_spice_seat(baseline_params_path: str = "") -> SeatPlan:
+    if baseline_params_path:
+        return SeatPlan(
+            bot_type="spicebot",
+            strategy="C",
+            label=f"spicebot:params={Path(baseline_params_path).name}",
+            params_path=baseline_params_path,
+        )
     return SeatPlan(bot_type="spicebot", strategy="C", label="spicebot:C")
+
+
+def _naive_spice_seat() -> SeatPlan:
+    return SeatPlan(bot_type="spicebot", strategy="naive", label="spicebot:naive")
 
 
 def _playbot_seat() -> SeatPlan:
     return SeatPlan(bot_type="playbot", strategy="", label="playbot-fixed")
+
+
+def _pad_or_trim(base: list[SeatPlan], target: int, filler: list[SeatPlan]) -> list[SeatPlan]:
+    out = list(base[:target])
+    idx = 0
+    while len(out) < target:
+        out.append(filler[idx % len(filler)])
+        idx += 1
+    return out
 
 
 def _candidate_seat(cand_id: str, params_path: Path, params_dict: dict[str, Any]) -> SeatPlan:
@@ -203,98 +223,190 @@ def rotate_seats(seats: list[SeatPlan], shift: int) -> list[SeatPlan]:
     return list(seats) if s == 0 else seats[-s:] + seats[:-s]
 
 
-def phase1_mixes(cand_seat: SeatPlan) -> list[tuple[str, list[SeatPlan]]]:
-    """Four required Phase 1 mixes from the overnight spec."""
+def phase1_mixes(
+    cand_seat: SeatPlan,
+    *,
+    seats: int = 8,
+    baseline_params_path: str = "",
+) -> list[tuple[str, list[SeatPlan]]]:
+    """Four required Phase 1 mixes (supports 8 seats legacy or 20 seats competition scale)."""
+    base_sp = _default_spice_seat(baseline_params_path)
+    if seats == 8:
+        return [
+            ("mix_a_naive", [cand_seat] + [_playbot_seat() for _ in range(7)]),
+            (
+                "mix_b_sparring",
+                [
+                    cand_seat,
+                    _persona_seat("shark"),
+                    _persona_seat("shark"),
+                    _persona_seat("sniper"),
+                    _persona_seat("sniper"),
+                    _persona_seat("hoarder"),
+                    _persona_seat("warrior"),
+                    base_sp,
+                ],
+            ),
+            ("mix_c_default", [cand_seat] + [base_sp for _ in range(7)]),
+            (
+                "mix_d_aggro",
+                [
+                    cand_seat,
+                    _persona_seat("shark"),
+                    _persona_seat("shark"),
+                    _persona_seat("hoarder"),
+                    _persona_seat("warrior"),
+                    _persona_seat("warrior"),
+                    base_sp,
+                    base_sp,
+                ],
+            ),
+        ]
+
+    # 20-seat (or arbitrary N-seat) mixes featuring playbot-fixed, all 4 personas, naive, and spicebot copies
+    mix_a = _pad_or_trim([cand_seat], seats, [_playbot_seat(), _playbot_seat(), _naive_spice_seat()])
+    sparring_core = [
+        cand_seat,
+        _persona_seat("shark"),
+        _persona_seat("shark"),
+        _persona_seat("shark"),
+        _persona_seat("sniper"),
+        _persona_seat("sniper"),
+        _persona_seat("sniper"),
+        _persona_seat("hoarder"),
+        _persona_seat("hoarder"),
+        _persona_seat("warrior"),
+        _persona_seat("warrior"),
+        _playbot_seat(),
+        _playbot_seat(),
+        _playbot_seat(),
+        _naive_spice_seat(),
+        _naive_spice_seat(),
+        base_sp,
+        base_sp,
+        base_sp,
+        base_sp,
+    ]
+    mix_b = _pad_or_trim(sparring_core, seats, [base_sp, _persona_seat("shark"), _persona_seat("sniper")])
+    mix_c = [cand_seat] + [base_sp for _ in range(seats - 1)]
+    aggro_core = [
+        cand_seat,
+        _persona_seat("shark"),
+        _persona_seat("shark"),
+        _persona_seat("shark"),
+        _persona_seat("shark"),
+        _persona_seat("shark"),
+        _persona_seat("sniper"),
+        _persona_seat("sniper"),
+        _persona_seat("sniper"),
+        _persona_seat("sniper"),
+        _persona_seat("hoarder"),
+        _persona_seat("hoarder"),
+        _persona_seat("hoarder"),
+        _persona_seat("warrior"),
+        _persona_seat("warrior"),
+        _persona_seat("warrior"),
+        base_sp,
+        base_sp,
+        base_sp,
+        base_sp,
+    ]
+    mix_d = _pad_or_trim(aggro_core, seats, [_persona_seat("shark"), _persona_seat("sniper"), base_sp])
     return [
-        ("mix_a_naive", [cand_seat] + [_playbot_seat() for _ in range(7)]),
-        (
-            "mix_b_sparring",
-            [
-                cand_seat,
-                _persona_seat("shark"),
-                _persona_seat("shark"),
-                _persona_seat("sniper"),
-                _persona_seat("sniper"),
-                _persona_seat("hoarder"),
-                _persona_seat("warrior"),
-                _default_spice_seat(),
-            ],
-        ),
-        ("mix_c_default", [cand_seat] + [_default_spice_seat() for _ in range(7)]),
-        (
-            "mix_d_aggro",
-            [
-                cand_seat,
-                _persona_seat("shark"),
-                _persona_seat("shark"),
-                _persona_seat("hoarder"),
-                _persona_seat("warrior"),
-                _persona_seat("warrior"),
-                _default_spice_seat(),
-                _default_spice_seat(),
-            ],
-        ),
+        ("mix_a_naive", mix_a),
+        ("mix_b_sparring", mix_b),
+        ("mix_c_default", mix_c),
+        ("mix_d_aggro", mix_d),
     ]
 
 
 def league_mixes(
-    challenger_seat: SeatPlan, champ_seats: list[SeatPlan]
+    challenger_seat: SeatPlan,
+    champ_seats: list[SeatPlan],
+    *,
+    seats: int = 8,
+    baseline_params_path: str = "",
 ) -> list[tuple[str, list[SeatPlan]]]:
-    """Two league mixes: 4 league/challenger bots + 3 sparring + 1 default spicebot (8 seats)."""
-    # Pad with default spicebot if fewer than 3 champions exist in tiny dry runs
+    """Two league mixes: challenger + top-3 champs + balanced sparring & baseline field."""
+    base_sp = _default_spice_seat(baseline_params_path)
     champs = list(champ_seats[:3])
     while len(champs) < 3:
-        champs.append(_default_spice_seat())
+        champs.append(base_sp)
+    if seats == 8:
+        return [
+            (
+                "league_m1",
+                [challenger_seat]
+                + champs
+                + [_persona_seat("shark"), _persona_seat("hoarder"), _persona_seat("warrior"), base_sp],
+            ),
+            (
+                "league_m2",
+                [challenger_seat]
+                + champs
+                + [_persona_seat("shark"), _persona_seat("sniper"), _persona_seat("warrior"), base_sp],
+            ),
+        ]
+
+    m1_fill = [
+        _persona_seat("shark"),
+        _persona_seat("shark"),
+        _persona_seat("shark"),
+        _persona_seat("sniper"),
+        _persona_seat("sniper"),
+        _persona_seat("hoarder"),
+        _persona_seat("hoarder"),
+        _persona_seat("warrior"),
+        _persona_seat("warrior"),
+        _playbot_seat(),
+        _playbot_seat(),
+        _naive_spice_seat(),
+        base_sp,
+        base_sp,
+        base_sp,
+        base_sp,
+    ]
+    m2_fill = [
+        _persona_seat("shark"),
+        _persona_seat("shark"),
+        _persona_seat("sniper"),
+        _persona_seat("sniper"),
+        _persona_seat("sniper"),
+        _persona_seat("hoarder"),
+        _persona_seat("hoarder"),
+        _persona_seat("warrior"),
+        _persona_seat("warrior"),
+        _playbot_seat(),
+        _naive_spice_seat(),
+        base_sp,
+        base_sp,
+        base_sp,
+        base_sp,
+        base_sp,
+    ]
     return [
-        (
-            "league_m1",
-            [challenger_seat]
-            + champs
-            + [_persona_seat("shark"), _persona_seat("hoarder"), _persona_seat("warrior"), _default_spice_seat()],
-        ),
-        (
-            "league_m2",
-            [challenger_seat]
-            + champs
-            + [_persona_seat("shark"), _persona_seat("sniper"), _persona_seat("warrior"), _default_spice_seat()],
-        ),
+        ("league_m1", _pad_or_trim([challenger_seat] + champs + m1_fill, seats, [base_sp])),
+        ("league_m2", _pad_or_trim([challenger_seat] + champs + m2_fill, seats, [base_sp])),
     ]
 
 
-def final_mixes(cand_seat: SeatPlan, count: int) -> list[tuple[str, list[SeatPlan]]]:
+def final_mixes(
+    cand_seat: SeatPlan,
+    count: int,
+    *,
+    seats: int = 8,
+    baseline_params_path: str = "",
+) -> list[tuple[str, list[SeatPlan]]]:
+    p1 = dict(phase1_mixes(cand_seat, seats=seats, baseline_params_path=baseline_params_path))
     base = [
-        (
-            "final_b_sparring",
-            [
-                cand_seat,
-                _persona_seat("shark"),
-                _persona_seat("shark"),
-                _persona_seat("sniper"),
-                _persona_seat("sniper"),
-                _persona_seat("hoarder"),
-                _persona_seat("warrior"),
-                _default_spice_seat(),
-            ],
-        ),
-        ("final_c_default", [cand_seat] + [_default_spice_seat() for _ in range(7)]),
-        (
-            "final_d_aggro",
-            [
-                cand_seat,
-                _persona_seat("shark"),
-                _persona_seat("shark"),
-                _persona_seat("hoarder"),
-                _persona_seat("warrior"),
-                _persona_seat("warrior"),
-                _default_spice_seat(),
-                _default_spice_seat(),
-            ],
-        ),
+        ("final_b_sparring", p1["mix_b_sparring"]),
+        ("final_c_default", p1["mix_c_default"]),
+        ("final_d_aggro", p1["mix_d_aggro"]),
     ]
     out: list[tuple[str, list[SeatPlan]]] = []
     for i in range(count):
-        name, seats = base[i % len(base)]
-        out.append((f"{name}_g{i + 1}", seats))
+        name, seat_list = base[i % len(base)]
+        out.append((f"{name}_g{i + 1}", seat_list))
     return out
 
 
@@ -485,6 +597,9 @@ def run_tuning(
     final_auction_sec: int = 10,
     final_games_per_champ: int = 3,
     seed: int = 42,
+    seats: int = 8,
+    seed_params_list: list[dict[str, Any]] | None = None,
+    baseline_params_path: str = "",
     game_runner: Callable[[GameJob], list[dict[str, Any]]],
     max_workers: int = 1,
 ) -> dict[str, Any]:
@@ -583,16 +698,22 @@ def run_tuning(
             if phase1_deadline is not None and dt.datetime.now() >= phase1_deadline and cand_idx >= 3:
                 break
 
-        params_dict = default_params(space) if cand_idx == 0 else sample_random_params(space, rng)
+        seeds = list(seed_params_list or [])
+        if cand_idx < len(seeds):
+            params_dict = dict(seeds[cand_idx])
+        elif cand_idx == len(seeds) and not seeds:
+            params_dict = default_params(space)
+        else:
+            params_dict = sample_random_params(space, rng)
         cpath = register_candidate(cand_id, params_dict)
         p1_cands.append(cand_id)
 
         cand_seat = _candidate_seat(cand_id, cpath, candidates[cand_id])
-        mixes = phase1_mixes(cand_seat)
+        mixes = phase1_mixes(cand_seat, seats=seats, baseline_params_path=baseline_params_path)
         jobs: list[GameJob] = []
         new_jobs_planned = 0
         for m_idx, (mix_name, base_seats) in enumerate(mixes):
-            shift = (cand_idx * len(mixes) + m_idx) % 8
+            shift = (cand_idx * len(mixes) + m_idx) % seats
             wk = f"p1:{cand_id}:{mix_name}:s{shift}"
             if wk not in completed:
                 if phase1_budget_games is not None and p1_done + new_jobs_planned >= phase1_budget_games:
@@ -675,11 +796,11 @@ def run_tuning(
         chall_seat = _candidate_seat(chall_id, cpath, candidates[chall_id])
         champ_seats = [_candidate_seat(cid, cand_paths[cid], candidates[cid]) for cid in league]
 
-        mixes = league_mixes(chall_seat, champ_seats)
+        mixes = league_mixes(chall_seat, champ_seats, seats=seats, baseline_params_path=baseline_params_path)
         jobs = []
         new_jobs_planned = 0
         for m_idx, (mix_name, base_seats) in enumerate(mixes):
-            shift = (league_round * 2 + m_idx) % 8
+            shift = (league_round * 2 + m_idx) % seats
             wk = f"p2:r{league_round:03d}:{chall_id}:{mix_name}:s{shift}"
             if wk not in completed:
                 if total_budget_games is not None and total_done + new_jobs_planned >= total_budget_games:
@@ -745,8 +866,10 @@ def run_tuning(
         final_jobs: list[GameJob] = []
         for c_idx, cid in enumerate(league):
             cseat = _candidate_seat(cid, cand_paths[cid], candidates[cid])
-            for m_idx, (mix_name, base_seats) in enumerate(final_mixes(cseat, final_games_per_champ)):
-                shift = (c_idx * final_games_per_champ + m_idx) % 8
+            for m_idx, (mix_name, base_seats) in enumerate(
+                final_mixes(cseat, final_games_per_champ, seats=seats, baseline_params_path=baseline_params_path)
+            ):
+                shift = (c_idx * final_games_per_champ + m_idx) % seats
                 rotated = rotate_seats(base_seats, shift)
                 final_jobs.append(
                     GameJob(
@@ -817,7 +940,19 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--final-games", type=int, default=3, help="Final validation games per top-3 champ (default: 3)")
     p.add_argument("--starting-balance", type=int, default=100000, help="Starting cash per team")
+    p.add_argument("--seats", type=int, default=8, help="Player seats per game (default: 8; use 20 for competition scale)")
     p.add_argument("--map-id", type=int, default=None, help="Optional mapId")
+    p.add_argument("--map-file", default="", help="Optional map ZIP (or YAML folder) to upload on each server")
+    p.add_argument(
+        "--seed-params",
+        default="",
+        help="Optional comma-separated JSON param files to seed Phase 1 (e.g. spicebot/params/best.json,spicebot/params/backup-r026.json)",
+    )
+    p.add_argument(
+        "--baseline-params",
+        default="",
+        help="Optional JSON params file for baseline spicebot seats in sparring/league mixes (e.g. spicebot/params/best.json)",
+    )
     p.add_argument("--server", default="http://localhost:8080", help="Base game server URL")
     p.add_argument("--servers", type=int, default=1, help="Number of parallel local servers")
     p.add_argument("--server-jar", default="", help="Prebuilt game-server JAR path (faster than mvn)")
@@ -876,6 +1011,21 @@ def main() -> int:
     )
 
     server_jar = Path(args.server_jar).resolve() if args.server_jar else None
+    map_file = (
+        (repo_root / args.map_file).resolve()
+        if args.map_file and not Path(args.map_file).is_absolute()
+        else (Path(args.map_file).resolve() if args.map_file else None)
+    )
+    baseline_params_path = ""
+    if args.baseline_params:
+        bp = (repo_root / args.baseline_params).resolve() if not Path(args.baseline_params).is_absolute() else Path(args.baseline_params).resolve()
+        baseline_params_path = str(bp)
+    seed_params_list: list[dict[str, Any]] = []
+    if args.seed_params:
+        for tok in [s.strip() for s in args.seed_params.split(",") if s.strip()]:
+            sp = (repo_root / tok).resolve() if not Path(tok).is_absolute() else Path(tok).resolve()
+            seed_params_list.append(json.loads(sp.read_text(encoding="utf-8")))
+
     pool = tournament.ServerPool(
         repo_root=repo_root,
         base_url=args.server,
@@ -884,6 +1034,8 @@ def main() -> int:
         log_dir=out_dir,
         auto_start=not args.no_start_server,
         server_jar=server_jar,
+        map_file=map_file,
+        seats=args.seats,
     )
     pool.start()
 
@@ -922,10 +1074,11 @@ def main() -> int:
                             api_key=slot.resolved_teams[i][2],
                             spec=job.seat_specs[i].to_bot_spec(),
                         )
-                        for i in range(8)
+                        for i in range(len(job.seat_specs))
                     ]
                     est_play_s = (job.playing_ticks * args.tick_ms) / 1000.0
-                    est_auc_s = 24 * job.auction_sec
+                    est_stores = max(24, len(job.seat_specs) * 2)
+                    est_auc_s = est_stores * job.auction_sec
                     timeout = max(120.0, est_play_s * 2.0 + est_auc_s * 2.0 + 90.0)
                     recs = tournament.run_single_game(
                         api=slot.api,
@@ -934,7 +1087,7 @@ def main() -> int:
                         auction_round_seconds=job.auction_sec,
                         starting_balance=args.starting_balance,
                         auction_strategy="SEQUENTIAL",
-                        map_id=args.map_id,
+                        map_id=slot.map_id if slot.map_id is not None else args.map_id,
                         game_timeout=timeout,
                         run_id=run_id,
                         game_index=g_idx,
@@ -988,6 +1141,9 @@ def main() -> int:
                 final_auction_sec=args.final_auction_sec,
                 final_games_per_champ=args.final_games,
                 seed=args.seed,
+                seats=args.seats,
+                seed_params_list=seed_params_list or None,
+                baseline_params_path=baseline_params_path,
                 game_runner=live_runner,
                 max_workers=args.servers,
             )

@@ -122,6 +122,204 @@ class TestTournamentLineupAndHelpers(unittest.TestCase):
         self.assertIn(b'name="file"; filename="test.zip"', body)
         self.assertIn(b"PK\x03\x04fake", body)
 
+    def test_comp40_map_structure(self) -> None:
+        import re
+        import zipfile
+
+        comp40 = Path(__file__).resolve().parent / "maps" / "comp40.zip"
+        self.assertTrue(comp40.is_file(), "comp40.zip must exist in tools/maps/")
+        with zipfile.ZipFile(comp40, "r") as zf:
+            stores_y = zf.read("stores.yaml").decode("utf-8")
+            zones_y = zf.read("zones.yaml").decode("utf-8")
+            sups_y = zf.read("suppliers.yaml").decode("utf-8")
+
+        store_names = re.findall(r"^\s*-\s*name:\s*(.+?)\s*$", stores_y, flags=re.MULTILINE)
+        shelves = [int(x) for x in re.findall(r"^\s*shelfCapacity:\s*(\d+)\s*$", stores_y, flags=re.MULTILINE)]
+        self.assertEqual(len(store_names), 40)
+        self.assertEqual(len(set(store_names)), 40)
+        self.assertGreater(max(shelves) - min(shelves), 300)
+
+        # Verify every zone store exists and several stores sit in 2+ zones
+        zone_pops = [int(x) for x in re.findall(r"^\s*population:\s*(\d+)\s*$", zones_y, flags=re.MULTILINE)]
+        self.assertGreaterEqual(len(zone_pops), 10)
+        self.assertGreater(max(zone_pops) - min(zone_pops), 400)
+        memberships: dict[str, int] = {s: 0 for s in store_names}
+        for line in zones_y.splitlines():
+            m = re.match(r"^\s{6}-\s+(.+?)\s*$", line)
+            if m:
+                sname = m.group(1)
+                self.assertIn(sname, memberships, f"unknown store in zones.yaml: {sname}")
+                memberships[sname] += 1
+        self.assertTrue(all(v >= 1 for v in memberships.values()), "every store must belong to >=1 zone")
+        dual_count = sum(1 for v in memberships.values() if v >= 2)
+        self.assertGreaterEqual(dual_count, 5)
+
+        prices = [int(x) for x in re.findall(r"^\s*pricePerUnit:\s*(\d+)\s*$", sups_y, flags=re.MULTILINE)]
+        caps = [int(x) for x in re.findall(r"^\s*capacityPerTick:\s*(\d+)\s*$", sups_y, flags=re.MULTILINE)]
+        self.assertGreaterEqual(len(prices), 6)
+        self.assertGreater(max(prices) - min(prices), 8)
+        self.assertGreater(max(caps) - min(caps), 300)
+
+    def test_parse_lineup_20_seats_and_repeat_syntax(self) -> None:
+        lineup_str = (
+            "spicebot:params=/tmp/best.json,"
+            "spicebot:C*4,"
+            "spicebot:persona=shark*3,"
+            "spicebot:persona=sniper*3,"
+            "spicebot:persona=hoarder*2,"
+            "spicebot:persona=warrior*2,"
+            "naive*2,"
+            "playbot*3"
+        )
+        specs = tournament.parse_lineup(lineup_str, expected_seats=20)
+        self.assertEqual(len(specs), 20)
+        self.assertEqual(specs[0].params_path, "/tmp/best.json")
+        self.assertEqual(sum(1 for s in specs if s.label == "spicebot:C"), 4)
+        self.assertEqual(sum(1 for s in specs if s.persona == "shark"), 3)
+        self.assertEqual(sum(1 for s in specs if s.persona == "sniper"), 3)
+        self.assertEqual(sum(1 for s in specs if s.persona == "hoarder"), 2)
+        self.assertEqual(sum(1 for s in specs if s.persona == "warrior"), 2)
+        self.assertEqual(sum(1 for s in specs if s.bot_type == "spicebot" and s.strategy == "naive"), 2)
+        self.assertEqual(sum(1 for s in specs if s.bot_type == "playbot"), 3)
+
+    def test_ensure_teams_creates_extra_houses_up_to_20(self) -> None:
+        class FakeApi:
+            base_url = "http://localhost:9999"
+            port = 9999
+
+            def __init__(self) -> None:
+                self.teams = [
+                    {"id": i + 1, "name": name}
+                    for i, (name, _) in enumerate(tournament.README_TEAMS)
+                ]
+                self.teams.append({"id": 99, "name": "Spectator"})
+                self.created_batches: list[list[str]] = []
+
+            def request(self, method: str, path: str, *, body=None, admin: bool = False, api_key=None, timeout=15.0):
+                if method == "GET" and path == "/admin/teams":
+                    return 200, list(self.teams)
+                if method == "POST" and path == "/admin/teams/named-bulk":
+                    names = list(body["names"])
+                    self.created_batches.append(names)
+                    out = []
+                    for nm in names:
+                        tid = 100 + len(self.teams)
+                        self.teams.append({"id": tid, "name": nm})
+                        out.append({"id": tid, "name": nm, "apiKey": f"key-{nm}"})
+                    return 201, out
+                raise AssertionError(f"unexpected {method} {path}")
+
+        api = FakeApi()
+        with tempfile.TemporaryDirectory() as td:
+            resolved = tournament.ensure_teams(api, 20, key_cache_path=Path(td) / "keys.json")
+            self.assertEqual(len(resolved), 20)
+            self.assertEqual(len(api.created_batches), 1)
+            self.assertEqual(len(api.created_batches[0]), 12)
+            # Every team has a unique id, name, and non-empty api key
+            self.assertEqual(len({t[0] for t in resolved}), 20)
+            self.assertEqual(len({t[1] for t in resolved}), 20)
+            self.assertTrue(all(t[2] for t in resolved))
+
+    def test_seat_memory_path_and_cmd_flag(self) -> None:
+        caps = tournament.SpicebotCapabilities(has_persona=True, has_params=True, has_memory=True)
+        mem_dir = Path("/tmp/mem_test_run")
+
+        spec_c = tournament.parse_bot_token("spicebot:params=spicebot/params/two-phase.json")
+        spec_naive = tournament.parse_bot_token("naive")
+        spec_playbot = tournament.parse_bot_token("playbot")
+
+        self.assertEqual(tournament.seat_memory_path(None, 0, spec_c), "")
+        self.assertEqual(tournament.seat_memory_path(mem_dir, 0, spec_c), str(mem_dir / "seat_00.json"))
+        self.assertEqual(tournament.seat_memory_path(mem_dir, 3, spec_c), str(mem_dir / "seat_03.json"))
+        self.assertEqual(tournament.seat_memory_path(mem_dir, 1, spec_naive), "")
+        self.assertEqual(tournament.seat_memory_path(mem_dir, 2, spec_playbot), "")
+
+        seat0 = tournament.SeatAssignment(
+            seat_index=0,
+            team_id=1,
+            team_name="Team Alpha",
+            api_key="k0",
+            spec=spec_c,
+            memory_path=tournament.seat_memory_path(mem_dir, 0, spec_c),
+        )
+        seat1 = tournament.SeatAssignment(
+            seat_index=1,
+            team_id=2,
+            team_name="Team Beta",
+            api_key="k1",
+            spec=spec_c,
+            memory_path=tournament.seat_memory_path(mem_dir, 1, spec_c),
+        )
+        cmd0 = tournament.build_bot_command(
+            seat=seat0,
+            server_url="http://localhost:8080",
+            playbot_bin=None,
+            spicebot_bin=Path("/tmp/spicebot"),
+            playbot_extra=[],
+            spicebot_extra=[],
+            default_playbot_dur=20,
+            spicebot_caps=caps,
+        )
+        cmd1 = tournament.build_bot_command(
+            seat=seat1,
+            server_url="http://localhost:8080",
+            playbot_bin=None,
+            spicebot_bin=Path("/tmp/spicebot"),
+            playbot_extra=[],
+            spicebot_extra=[],
+            default_playbot_dur=20,
+            spicebot_caps=caps,
+        )
+        self.assertIn("--memory", cmd0)
+        self.assertIn(str(mem_dir / "seat_00.json"), cmd0)
+        self.assertIn("--memory", cmd1)
+        self.assertIn(str(mem_dir / "seat_01.json"), cmd1)
+        self.assertNotEqual(cmd0[cmd0.index("--memory") + 1], cmd1[cmd1.index("--memory") + 1])
+
+        # Explicit --memory in spicebot_extra should not be duplicated
+        cmd_override = tournament.build_bot_command(
+            seat=seat0,
+            server_url="http://localhost:8080",
+            playbot_bin=None,
+            spicebot_bin=Path("/tmp/spicebot"),
+            playbot_extra=[],
+            spicebot_extra=["--memory", "/tmp/custom.json"],
+            default_playbot_dur=20,
+            spicebot_caps=caps,
+        )
+        self.assertEqual(cmd_override.count("--memory"), 1)
+        self.assertIn("/tmp/custom.json", cmd_override)
+
+    def test_preset_league2_has_20_seats_and_all_contenders(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        specs = tournament.preset_league2(repo_root)
+        self.assertEqual(len(specs), 20)
+        labels = [s.label for s in specs]
+        for fname in ("best.json", "auction-v2.json", "combo.json", "two-phase.json", "clod-supply.json"):
+            self.assertEqual(labels.count(f"spicebot:params={fname}"), 2, f"expected 2 copies of {fname}")
+        for s in specs:
+            if s.params_path:
+                self.assertTrue(Path(s.params_path).is_file(), f"missing params file: {s.params_path}")
+        for req in (
+            "spicebot:persona=shark",
+            "spicebot:persona=sniper",
+            "spicebot:persona=hoarder",
+            "spicebot:persona=warrior",
+            "spicebot:naive",
+            "playbot-fixed",
+        ):
+            self.assertIn(req, labels)
+
+    def test_build_game_schedule_rotate_and_no_rotate(self) -> None:
+        base = tournament.parse_lineup("spicebot:C,spicebot:persona=shark,naive,playbot")
+        rot = tournament.build_game_schedule([("m", base)], games=3, rotate=True)
+        fixed = tournament.build_game_schedule([("m", base)], games=3, rotate=False)
+        self.assertEqual(len(rot), 3)
+        self.assertEqual(len(fixed), 3)
+        self.assertNotEqual([s.label for s in rot[0][2]], [s.label for s in rot[1][2]])
+        for _, _, lineup in fixed:
+            self.assertEqual([s.label for s in lineup], [s.label for s in base])
+
 
 class TestTuneLogic(unittest.TestCase):
     def setUp(self) -> None:
@@ -253,6 +451,74 @@ class TestTuneLogic(unittest.TestCase):
             )
             self.assertGreaterEqual(len(eval_calls), calls_after_run1 + 2)
             self.assertEqual(len(res3["league"]), 3)
+
+    def test_tune_20_seats_mixes_and_seed_params(self) -> None:
+        cand = tune.SeatPlan("spicebot", "C", "cand:p1_c000", candidate_id="p1_c000")
+        p1 = tune.phase1_mixes(cand, seats=20)
+        self.assertEqual(len(p1), 4)
+        for name, seats in p1:
+            self.assertEqual(len(seats), 20, f"{name} must have 20 seats")
+            self.assertEqual(seats[0].candidate_id, "p1_c000")
+        # Sparring mix must include playbot-fixed, all 4 personas, naive, and spicebot copies
+        sparring_labels = {s.label for s in dict(p1)["mix_b_sparring"]}
+        for req in (
+            "playbot-fixed",
+            "spicebot:persona=shark",
+            "spicebot:persona=sniper",
+            "spicebot:persona=hoarder",
+            "spicebot:persona=warrior",
+            "spicebot:naive",
+            "spicebot:C",
+        ):
+            self.assertIn(req, sparring_labels, f"mix_b_sparring missing {req}")
+
+        champs = [tune.SeatPlan("spicebot", "C", f"cand:c{i}", candidate_id=f"c{i}") for i in range(3)]
+        lm = tune.league_mixes(cand, champs, seats=20)
+        self.assertEqual(len(lm), 2)
+        for name, seats in lm:
+            self.assertEqual(len(seats), 20, f"{name} must have 20 seats")
+
+        fm = tune.final_mixes(cand, 3, seats=20)
+        self.assertEqual(len(fm), 3)
+        for name, seats in fm:
+            self.assertEqual(len(seats), 20, f"{name} must have 20 seats")
+
+        # Verify run_tuning with seats=20 and seed_params runs cleanly
+        seed_p = {"BidStep": 0.20, "Undercut": 0.10, "ValueCap": 0.70, "CashForStock": 0.50}
+        seen_seat_counts: list[int] = []
+
+        def fake_runner_20(job: tune.GameJob) -> list[dict]:
+            seen_seat_counts.append(len(job.seat_specs))
+            return [
+                {
+                    "seat_index": i,
+                    "candidate_id": s.candidate_id,
+                    "bot_label": s.label,
+                    "rank": i + 1,
+                    "score": 500000 - i * 10000,
+                    "classification": "",
+                }
+                for i, s in enumerate(job.seat_specs)
+            ]
+
+        with tempfile.TemporaryDirectory() as td:
+            res = tune.run_tuning(
+                space=self.space,
+                out_dir=Path(td) / "run20",
+                phase1_budget_games=8,
+                total_budget_games=10,
+                final_games_per_champ=1,
+                seed=11,
+                seats=20,
+                seed_params_list=[seed_p],
+                game_runner=fake_runner_20,
+                max_workers=1,
+            )
+            self.assertTrue(seen_seat_counts and all(c == 20 for c in seen_seat_counts))
+            # Seed params must appear as p1_c000
+            p0 = json.loads((Path(td) / "run20" / "candidates" / "p1_c000.json").read_text(encoding="utf-8"))
+            self.assertAlmostEqual(p0["BidStep"], 0.20)
+            self.assertEqual(len(res["league"]), 2)
 
 
 class TestAnalyze(unittest.TestCase):

@@ -1,0 +1,81 @@
+stores:
+  - name: Citadel Hub
+    shelfCapacity: 650
+  - name: Imperial Spice Hall
+    shelfCapacity: 540
+  - name: Golden Spire Market
+    shelfCapacity: 480
+  - name: Royal Caravan Post
+    shelfCapacity: 420
+  - name: Narrow Alley Stall
+    shelfCapacity: 160
+  - name: Saffron Exchange
+    shelfCapacity: 500
+  - name: Velvet Dune Depot
+    shelfCapacity: 440
+  - name: Amber Arcade
+    shelfCapacity: 380
+  - name: East Archway Hub
+    shelfCapacity: 600
+  - name: Sunstone Vault
+    shelfCapacity: 460
+  - name: Ochre Trading Post
+    shelfCapacity: 390
+  - name: Mirage Terrace
+    shelfCapacity: 320
+  - name: Canyon Crossing
+    shelfCapacity: 580
+  - name: Redrock Outfitter
+    shelfCapacity: 420
+  - name: Crimson Supply
+    shelfCapacity: 360
+  - name: Copper Ridge Mart
+    shelfCapacity: 280
+  - name: Windgap Exchange
+    shelfCapacity: 400
+  - name: Gale Caravan Post
+    shelfCapacity: 340
+  - name: Dustpass Counter
+    shelfCapacity: 180
+  - name: Saltpan Junction
+    shelfCapacity: 520
+  - name: Brine Market Hall
+    shelfCapacity: 380
+  - name: Crystal Basin Shop
+    shelfCapacity: 320
+  - name: Alkali Depot
+    shelfCapacity: 260
+  - name: Palm Springs Mart
+    shelfCapacity: 380
+  - name: Springhead Bazaar
+    shelfCapacity: 340
+  - name: Emerald Well Hub
+    shelfCapacity: 500
+  - name: Jade Lantern Post
+    shelfCapacity: 350
+  - name: Terrace Spice Shop
+    shelfCapacity: 300
+  - name: Steppe Provisioner
+    shelfCapacity: 240
+  - name: Ridgeway Bridge
+    shelfCapacity: 460
+  - name: Obsidian Counter
+    shelfCapacity: 310
+  - name: Basalt Trading Co
+    shelfCapacity: 280
+  - name: Flint Mesa Market
+    shelfCapacity: 240
+  - name: Whispering Tent
+    shelfCapacity: 260
+  - name: Starlight Caravan
+    shelfCapacity: 240
+  - name: Dune Crest Hub
+    shelfCapacity: 400
+  - name: Drywell Outpost
+    shelfCapacity: 220
+  - name: Cistern Kiosk
+    shelfCapacity: 140
+  - name: North Well Shop
+    shelfCapacity: 280
+  - name: South Well Shop
+    shelfCapacity: 250

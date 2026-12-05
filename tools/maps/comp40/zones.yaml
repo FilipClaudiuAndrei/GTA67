@@ -1,0 +1,84 @@
+zones:
+  - name: Grand Citadel
+    population: 960
+    stores:
+      - Citadel Hub
+      - Imperial Spice Hall
+      - Golden Spire Market
+      - Royal Caravan Post
+      - Narrow Alley Stall
+  - name: Saffron Quarter
+    population: 840
+    stores:
+      - Citadel Hub
+      - Saffron Exchange
+      - Velvet Dune Depot
+      - Amber Arcade
+      - East Archway Hub
+  - name: Sunstone Basin
+    population: 720
+    stores:
+      - East Archway Hub
+      - Sunstone Vault
+      - Ochre Trading Post
+      - Mirage Terrace
+  - name: Red Canyon
+    population: 680
+    stores:
+      - Canyon Crossing
+      - Redrock Outfitter
+      - Crimson Supply
+      - Copper Ridge Mart
+  - name: Windgap Pass
+    population: 600
+    stores:
+      - Canyon Crossing
+      - Windgap Exchange
+      - Gale Caravan Post
+      - Dustpass Counter
+  - name: Saltpan Flats
+    population: 560
+    stores:
+      - Saltpan Junction
+      - Brine Market Hall
+      - Crystal Basin Shop
+      - Alkali Depot
+  - name: Oasis Crescent
+    population: 520
+    stores:
+      - Saltpan Junction
+      - Palm Springs Mart
+      - Springhead Bazaar
+      - Emerald Well Hub
+  - name: Jade Terraces
+    population: 460
+    stores:
+      - Emerald Well Hub
+      - Jade Lantern Post
+      - Terrace Spice Shop
+      - Steppe Provisioner
+  - name: Obsidian Ridge
+    population: 420
+    stores:
+      - Ridgeway Bridge
+      - Obsidian Counter
+      - Basalt Trading Co
+      - Flint Mesa Market
+  - name: Whispering Dunes
+    population: 360
+    stores:
+      - Ridgeway Bridge
+      - Whispering Tent
+      - Starlight Caravan
+      - Dune Crest Hub
+  - name: Drywell Frontier
+    population: 280
+    stores:
+      - Dune Crest Hub
+      - Drywell Outpost
+      - Cistern Kiosk
+  - name: Twin Wells Oasis
+    population: 200
+    stores:
+      - North Well Shop
+      - South Well Shop
