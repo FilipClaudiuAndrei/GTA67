@@ -70,6 +70,7 @@ type SpiceStrategy struct {
 	priorD             float64 // demand constants we started with (flags)
 	priorK             float64
 	mem                map[string]learn.TeamProfile // profiles from earlier games
+	market             learn.MarketMemory           // prices rivals paid in earlier games
 	memSaved           bool
 	rivals             learn.RivalSheet
 	rivalVisChecked    bool
@@ -90,6 +91,14 @@ func NewSpice(cfg SpiceConfig, c *client.Client, s *game.State, balance int64) *
 		}
 		slog.Info("memory: loaded", "teams", len(mem))
 	}
+	var market learn.MarketMemory
+	if cfg.MemoryPath != "" {
+		var err error
+		if market, err = learn.LoadMarket(learn.MarketPath(cfg.MemoryPath)); err != nil {
+			slog.Warn("memory: market load failed, starting fresh", "err", err)
+			market = learn.MarketMemory{}
+		}
+	}
 	s.OnBid = prof.Bid
 	s.OnSeen = prof.Seen
 	s.OnClosed = func(round int64, winner string) {
@@ -97,7 +106,7 @@ func NewSpice(cfg SpiceConfig, c *client.Client, s *game.State, balance int64) *
 		slog.Info("auction: closed", "round", round, "winner", winner, "winnerStyle", prof.Label(winner, 0))
 	}
 	return &SpiceStrategy{cfg: cfg, client: c, state: s, balance: balance, lastPrice: map[int64]int64{}, myBid: map[int64]int64{}, lastTick: -1, prof: prof, mult: map[int64]float64{}, prevRating: map[int64]float64{},
-		est: learn.NewDemandEstimator(20), prevInv: map[int64]int{}, prevDel1: map[int64]int{}, prevTick: map[int64]int64{}, mem: mem,
+		est: learn.NewDemandEstimator(20), prevInv: map[int64]int{}, prevDel1: map[int64]int{}, prevTick: map[int64]int64{}, mem: mem, market: market,
 		priorD: cfg.DemandPerCust, priorK: cfg.ElasticityK}
 }
 
@@ -481,6 +490,14 @@ func (s *SpiceStrategy) saveMemory(snap game.Snapshot) {
 		return
 	}
 	slog.Info("memory: saved", "teams", len(cur), "path", s.cfg.MemoryPath)
+	if rate, n := marketRate(snap.RoundPrices, snap.RoundWinners, s.auc.rels(), snap.TeamName); n > 0 && s.auc.startBal > 0 {
+		m := learn.MergeMarket(s.market, rate/float64(s.auc.startBal), n)
+		if err := learn.SaveMarket(learn.MarketPath(s.cfg.MemoryPath), m); err != nil {
+			slog.Warn("memory: market save failed", "err", err)
+		} else {
+			slog.Info("memory: market saved", "rateFrac", m.RateFrac, "games", m.Games)
+		}
+	}
 }
 
 // pendingDeliveries: submitted contracts start QUEUED and first deliver at t+2,

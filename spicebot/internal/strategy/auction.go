@@ -12,6 +12,7 @@ import (
 
 	"github.com/hackathon/playbot/internal/client"
 	"github.com/hackathon/playbot/internal/game"
+	"github.com/hackathon/playbot/internal/learn"
 	"github.com/hackathon/playbot/internal/params"
 )
 
@@ -321,6 +322,13 @@ func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) 
 	}
 	ramp := dnqRamp(wins[snap.TeamName], closed, nStores, s.cfg.P.AucDNQFrac, s.cfg.P.AucDNQRamp)
 	q *= ramp
+	if s.cfg.P.AucTwoPhase && !panicDNQ && !(wins[snap.TeamName] == 0 && ramp > 1) {
+		rank, ok := storeRanks(w)[a.StoreName]
+		if !ok {
+			rank = relRank(s.auc.rels(), a.StoreName, rel)
+		}
+		q *= phaseFactor(wins[snap.TeamName], slotsLeft, closed, nStores, rank, s.cfg.P)
+	}
 
 	bid := perSlot * q * s.cfg.P.BidAggression
 	if slotsLeft > 1 {
@@ -337,7 +345,11 @@ func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) 
 	// Contrarian: don't pay more than rivals have been paying for similar stores,
 	// unless we risk finishing without a store.
 	if s.cfg.P.AucMarket && !panicDNQ && ramp <= 1 {
-		if rate, n := marketRate(snap.RoundPrices, snap.RoundWinners, s.auc.rels(), snap.TeamName); n >= s.cfg.P.AucMarketMin {
+		rate, n := marketRate(snap.RoundPrices, snap.RoundWinners, s.auc.rels(), snap.TeamName)
+		if s.cfg.P.AucMarketMemory {
+			rate, n = withMarketPrior(rate, n, s.market, s.auc.startBalance(bal), s.cfg.P.AucMarketMin)
+		}
+		if n >= s.cfg.P.AucMarketMin {
 			bid = math.Min(bid, math.Max(float64(set.MinBid), s.cfg.P.AucMarketMult*rate*rel))
 		}
 	}
@@ -388,10 +400,21 @@ func zoneStoreCounts(zones []client.WorldZone) map[string]int {
 // aucState is the auction v2 state: bid round-trip time, the relative score of every
 // store we valued, and rival cash from the leaderboard.
 type aucState struct {
-	mu     sync.Mutex
-	rttMs  float64
-	relBy  map[string]float64
-	cashBy map[string]int64
+	mu       sync.Mutex
+	rttMs    float64
+	relBy    map[string]float64
+	cashBy   map[string]int64
+	startBal int64 // our balance when we first valued a store (= starting cash)
+}
+
+// startBalance remembers the first balance it is given and returns it from then on.
+func (a *aucState) startBalance(bal int64) int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.startBal == 0 && bal > 0 {
+		a.startBal = bal
+	}
+	return a.startBal
 }
 
 func (a *aucState) observeRTT(d time.Duration) {
@@ -546,4 +569,77 @@ func rivalBudgetCap(cash map[string]int64, wins map[string]int, capStores int, m
 		}
 	}
 	return best, true
+}
+
+// storeRanks gives every store its rank on the map, as the fraction of stores with a
+// strictly higher static score (0 = best). Static score = sum over the store's zones of
+// population / stores in the zone, from zones[].storeIds; empty on older servers.
+func storeRanks(w *client.WorldState) map[string]float64 {
+	score := map[int64]float64{}
+	for _, z := range w.Zones {
+		if len(z.StoreIds) == 0 {
+			continue
+		}
+		for _, id := range z.StoreIds {
+			score[id] += float64(z.Population) / float64(len(z.StoreIds))
+		}
+	}
+	out := map[string]float64{}
+	if len(score) == 0 || len(w.Stores) == 0 {
+		return out
+	}
+	for _, st := range w.Stores {
+		higher := 0
+		for _, o := range w.Stores {
+			if score[o.Id] > score[st.Id] {
+				higher++
+			}
+		}
+		out[st.Name] = float64(higher) / float64(len(w.Stores))
+	}
+	return out
+}
+
+// relRank is the fallback rank: fraction of the stores valued so far with a higher score.
+func relRank(rels map[string]float64, store string, rel float64) float64 {
+	n, higher := 0, 0
+	for name, r := range rels {
+		if name == store {
+			continue
+		}
+		n++
+		if r > rel {
+			higher++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return float64(higher) / float64(n)
+}
+
+// phaseFactor is the two-phase rule. Phase 1 (no store yet): full bids only on the top
+// AucTopFrac of the map, AucOffTop on the rest. Phase 2 (one store, a slot left): bid
+// AucSecondMult until AucSecondLate of the rounds closed, when the leftovers go cheap.
+func phaseFactor(myWins, slotsLeft, closed, nStores int, rank float64, p params.Params) float64 {
+	if myWins == 0 {
+		if rank < p.AucTopFrac {
+			return 1
+		}
+		return p.AucOffTop
+	}
+	if slotsLeft > 0 && nStores > 0 && float64(closed) < p.AucSecondLate*float64(nStores) {
+		return p.AucSecondMult
+	}
+	return 1
+}
+
+// withMarketPrior blends the live market rate with earlier games' rate (scaled by our
+// starting cash), counting the memory as weight closed rounds. n is the evidence count.
+func withMarketPrior(rate float64, n int, m learn.MarketMemory, startBal int64, weight int) (float64, int) {
+	if m.Games == 0 || m.RateFrac <= 0 || startBal <= 0 || weight <= 0 {
+		return rate, n
+	}
+	prior := m.RateFrac * float64(startBal)
+	return (prior*float64(weight) + rate*float64(n)) / float64(weight+n), n + weight
 }

@@ -67,6 +67,12 @@ type Params struct {
 	AucMarketMult      float64 // cap = AucMarketMult * market price per unit of relative score * rel
 	AucMarketMin       int     // closed rounds with a price needed before the market cap applies
 	AucRivalBudget     bool    // never bid more than richest rival that can still win + 1 (GET /leaderboard)
+	AucTwoPhase        bool    // first store: only top stores at full price; second store: cheap until late
+	AucTopFrac         float64 // phase 1: "top" = this best fraction of the map's stores (static score)
+	AucOffTop          float64 // phase 1: bid multiplier on stores outside the top (0 = skip them)
+	AucSecondMult      float64 // phase 2: bid multiplier on the second store before AucSecondLate
+	AucSecondLate      float64 // phase 2: after this fraction of rounds, bid the second store normally
+	AucMarketMemory    bool    // seed the market cap with prices paid in earlier games (--memory)
 	SupCreditCancelled bool
 	SupSplitOrders     bool
 	SupContractBudget  float64 // fraction of documented contract limits to use; zero disables
@@ -99,6 +105,7 @@ func Default() Params {
 		PrcNoiseRatio: .005, PrcStepScale: .5, PrcHighRatingRatio: .9, PrcLateFraction: .1,
 		PriceStep: 0.03, MinPriceMult: 0.3, MinMargin: 0.05, LearnDemand: true, LearnRate: 0.2,
 		AucFinalMs: 250, AucShrink: 1, AucDNQRamp: 1, AucMarketMult: 1.3, AucMarketMin: 3,
+		AucTopFrac: 0.3, AucOffTop: 0.3, AucSecondMult: 0.5, AucSecondLate: 0.7,
 	}
 }
 
@@ -228,6 +235,10 @@ func clampLoadedParams(path string, p *Params) {
 	clampF("AucDNQRamp", &p.AucDNQRamp, 0.0, 5.0, def.AucDNQRamp)
 	clampF("AucMarketMult", &p.AucMarketMult, 0.5, 5.0, def.AucMarketMult)
 	clampI("AucMarketMin", &p.AucMarketMin, 1, 40)
+	clampF("AucTopFrac", &p.AucTopFrac, 0.0, 1.0, def.AucTopFrac)
+	clampF("AucOffTop", &p.AucOffTop, 0.0, 1.0, def.AucOffTop)
+	clampF("AucSecondMult", &p.AucSecondMult, 0.0, 1.0, def.AucSecondMult)
+	clampF("AucSecondLate", &p.AucSecondLate, 0.0, 1.0, def.AucSecondLate)
 }
 
 // Hash is a short fingerprint for logs and result tables.

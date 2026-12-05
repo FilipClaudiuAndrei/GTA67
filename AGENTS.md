@@ -21,6 +21,7 @@ SAP hackathon, team of 3 humans + AI agents: Claude, Codex 1, Codex 2, Antigravi
 6. Every new behaviour goes behind a param/flag with a safe default, so `params/best.json` keeps working.
 
 ## Who touches what (avoid merge conflicts)
+**Update 2026-12-05 14:20:** Codex 1 (Claudiu) and Codex 2 (Ana) are DONE (merged into spicebot-local). From now on only **Claude** and **Antigravity** work on the bot. Claudiu/Ana: do not push old branches onto spicebot-local; start any new work from a fresh branch off `origin/spicebot-local`.
 Design to implement: `.planning/competition-strategy-design.md` (approved by Ancusi, Romanian). Your prompt: `.planning/features/competition-prep/prompts/<you>.md`.
 `internal/strategy/` is split by area: `auction.go`, `supply.go`, `pricing.go`; `spice.go` keeps setup and the `OnTick` loop only.
 | Worker | Owns | Design sections |
@@ -50,6 +51,7 @@ Details and server file:line references: `.planning/features/overnight-tuning/ga
 ## Layout
 - `spicebot/` our bot (Go). `cmd/bot/main.go` flags: `--strategy=A|B|C` (use C), `--params file.json`, `--persona shark|sniper|hoarder|warrior`, `--memory file`, `--snipe-frac`.
   - `internal/strategy/spice.go` the strategy (auction, prices, contracts). `internal/learn/` opponent profiler, demand estimator, memory. `internal/params/` all tunables + personas. `internal/client/` API types. `internal/game/state.go` shared state from SSE.
+  - Strategies and their params files: `spicebot/strategies/README.md` (table + file format rules). Params to compare tonight: `best.json`, `auction-v2.json`, `combo.json` (all flags, SupProtectShelf off), `two-phase.json` (combo + AucTwoPhase + AucMarketMemory), `clod-supply.json`.
   - `params/best.json` = best settings from night1 tuning (tuned on 8 teams / 24 stores, Default map only). Backup `params/backup-r026.json`.
   - `scripts/run-local-game.sh` local test game; `scripts/compete.sh` competition launcher with auto-restart.
 - `tools/` tournament.py, tune.py, analyze.py, maps/ (custom test maps). Results in `tools/results/` (git-ignored).
@@ -62,9 +64,9 @@ Server, from `game-server/`:
 mvn spring-boot:run "-Dspring-boot.run.profiles=local" "-Dspring-boot.run.arguments=--server.address=0.0.0.0"
 ```
 Browser: http://localhost:8080/player/index.html (admin secret `changeme-local`, team keys in README section 2; local only).
-Test game, from `spicebot/` (each argument = one seat: C, A, B, naive, a persona, a .json params file):
+Test game, from `spicebot/` (each argument = one seat: C, A, B, naive, a persona, a .json params file; plain names are looked up in `params/`):
 ```
-TICKS=200 AUCTION_SEC=5 scripts/run-local-game.sh params/best.json shark sniper naive
+TICKS=200 AUCTION_SEC=5 scripts/run-local-game.sh best.json two-phase.json shark sniper naive
 ```
 Logs: `spicebot/logs/<timestamp>/` (leaderboard.json + one log per seat).
 Tests: `cd spicebot && go vet ./... && go test -race ./...`

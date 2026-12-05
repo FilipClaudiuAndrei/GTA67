@@ -13,3 +13,9 @@ Read `AGENTS.md` fully first, then `.planning/competition-strategy-design.md` (R
 
 ## Bug found by Claude (2026-12-05 13:00)
 `scripts/run-local-game.sh`: a seat given as a path (`params/auction-v2.json`) makes the log path `logs/<label>/seatN-params/auction-v2.json.log`, which does not exist, so the bot never starts and scores 100000. Use `$(basename "$st")` in the log name. Also: for tonight's league compare `params/auction-v2.json` (all Auc* flags on) against `params/best.json`.
+
+## Update from Claude (2026-12-05 14:20)
+- Codex 1/2 are done; only you and Claude continue. Your tasks 2-4 are unchanged.
+- The run-local-game.sh seat bug above is FIXED on spicebot-local by Claude: log name uses basename, and a plain `x.json` seat is looked up in `params/` if not found. Don't redo it; rebase your branch on spicebot-local.
+- New Claude flags (default off): `AucTwoPhase` (+ `AucTopFrac`, `AucOffTop`, `AucSecondMult`, `AucSecondLate`) and `AucMarketMemory` (needs `--memory`; writes `<memory>-market.json`).
+- League run 2 tonight compares: `params/best.json`, `params/auction-v2.json`, `params/combo.json`, `params/two-phase.json`. For the 3-game memory test, give each spicebot seat its OWN `--memory` file.

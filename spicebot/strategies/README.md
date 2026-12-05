@@ -8,6 +8,7 @@ params JSON file in `params/`, so strategies can be mixed and compared.
 |---|---|---|---|---|
 | [clod-supply](clod-supply.md) | Claudiu | supply.go | Sup* | params/clod-supply.json |
 | auction v2 | Claude | auction.go | Auc* | params/auction-v2.json |
+| two-phase auction + price memory | Claude | auction.go, learn/market.go | AucTwoPhase, AucMarketMemory | params/two-phase.json (= combo + these) |
 | adaptive pricing | Ana | pricing.go, learn/rivals.go | Prc* | (only in combo.json for now) |
 | everything together | all | all | Auc* Sup* Prc* | params/combo.json |
 

@@ -54,7 +54,7 @@ echo "Game $GID: $TICKS ticks x ${TICK_MS}ms, auction rounds ${AUCTION_SEC}s"
 PIDS=()
 for i in "${!SEATS[@]}"; do
   st=${SEATS[$i]}
-  log="logs/$LABEL/seat$i-$st.log"
+  log="logs/$LABEL/seat$i-$(basename "$st").log"
   if [ "$st" = naive ]; then
     bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy naive > "$log" 2>&1 &
   elif [[ "$st" =~ ^(shark|sniper|hoarder|warrior)$ ]]; then
@@ -63,6 +63,7 @@ for i in "${!SEATS[@]}"; do
   elif [ "$st" = old ]; then
     "${OLD_BIN:?set OLD_BIN to an older spicebot binary}" --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --playing-ticks "$TICKS" > "$log" 2>&1 &
   elif [[ "$st" == *.json ]]; then
+    [ -f "$st" ] || st="params/$st"   # plain names are looked up in params/
     # shellcheck disable=SC2086
     bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --params "$st" --playing-ticks "$TICKS" $EXTRA_ARGS > "$log" 2>&1 &
   else
