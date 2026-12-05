@@ -32,6 +32,7 @@ type supplyTick struct {
 	stockout      bool    // SupCashAdapt: a store had an empty shelf this tick
 	budgetLimited bool    // SupCashAdapt: an order was cut by the cash budget this tick
 	premium       float64 // supplier premium for contested suppliers (SupRushPremium, or adapted)
+	allContested  bool    // SupPremiumAdapt: our stuck rate is high, so treat every supplier as contested
 }
 
 // orderStock submits this tick's supplier contracts for one store.
@@ -120,11 +121,16 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 				break
 			}
 			chunkDur = qd
-		} else {
+		}
+		claim := 0 // capacity we count as taken at this supplier this tick
+		if !full {
 			free := sp.CapacityPerTick - sp.UsedCapacity - supply.ordered[sp.Id]
 			qty = minInt(qty, shareOfFree(free, p.SupFreeShare))
+			if p.SupFreeShare > 0 && p.SupFreeShare < 1 {
+				claim = free // one order per supplier per tick: no 1-unit order spam
+			}
 		}
-		contested := supply.rushing[sp.Id] || supply.queuedAt[sp.Id]
+		contested := supply.rushing[sp.Id] || supply.queuedAt[sp.Id] || supply.allContested
 		price := offerPrice(sp.PricePerUnit, full, supply.queuedAt[sp.Id], p)
 		if p.SupRushPremium > 0 {
 			price = rushOffer(sp.PricePerUnit, s.lastPrice[k.st.StoreId], contested, supply.premium)
@@ -167,7 +173,7 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 			break
 		}
 		slog.Info("contracts: submitted", "store", k.st.StoreName, "supplier", sp.Name, "qty", qty, "dur", d, "price", price, "queued", full)
-		supply.ordered[sp.Id] += qty
+		supply.ordered[sp.Id] += max(qty, claim)
 		supply.slots--
 		if full {
 			supply.queuedAt[sp.Id] = true // one deliberately queued contract per supplier

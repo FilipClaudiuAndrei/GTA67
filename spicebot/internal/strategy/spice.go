@@ -394,8 +394,9 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 		cash: float64(bal), budget: float64(bal) * s.stockShare(), storesLeft: len(snap.MyStores),
 		ordered: map[int64]int{}, queuedAt: queuedAt,
 		rushing: rushing, cancelled: cancelled,
-		premium: premium,
-		slots:   contractSlots(s.cfg.P.SupContractBudget, s.supplySubmitted, live, T-t),
+		premium:      premium,
+		allContested: s.cfg.P.SupPremiumAdapt && stuckRate(s.stuckEMA, s.subEMA) > 0.15,
+		slots:        contractSlots(s.cfg.P.SupContractBudget, s.supplySubmitted, live, T-t),
 	}
 	for _, st := range snap.MyStores {
 		cust, shared := s.customers(snap, st)
