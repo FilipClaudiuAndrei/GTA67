@@ -90,3 +90,74 @@ func TestReserveDur(t *testing.T) {
 		t.Fatal("reserveDur")
 	}
 }
+
+func TestAdaptBufMult(t *testing.T) {
+	if m := adaptBufMult(0, 0, 100, 10); m != 1.15 {
+		t.Fatalf("stockout: %v", m)
+	}
+	if m := adaptBufMult(1, 90, 100, 10); m != 0.85 {
+		t.Fatalf("full: %v", m)
+	}
+	if m := adaptBufMult(1, 50, 100, 10); m != 1 {
+		t.Fatalf("band: %v", m)
+	}
+	if m := adaptBufMult(1, 0, 100, 2); m != 1 {
+		t.Fatalf("start of game: %v", m)
+	}
+	m := 1.0
+	for i := 0; i < 50; i++ {
+		m = adaptBufMult(m, 0, 100, 10)
+	}
+	if m != 2.5 {
+		t.Fatalf("cap: %v", m)
+	}
+}
+
+func TestAdaptCashShare(t *testing.T) {
+	c := adaptCashShare(0, 0.6, true)
+	if c < 0.659 || c > 0.661 {
+		t.Fatalf("rise: %v", c)
+	}
+	for i := 0; i < 50; i++ {
+		c = adaptCashShare(c, 0.6, true)
+	}
+	if c < 0.8999 || c > 0.9001 {
+		t.Fatalf("cap: %v", c)
+	}
+	for i := 0; i < 100; i++ {
+		c = adaptCashShare(c, 0.6, false)
+	}
+	if c != 0.6 {
+		t.Fatalf("back to base: %v", c)
+	}
+}
+
+func TestStandingMode(t *testing.T) {
+	lb := []client.LeaderboardEntry{{TeamName: "a", Score: 1000}, {TeamName: "b", Score: 900}, {TeamName: "c", Score: 800}, {TeamName: "d", Score: 680}, {TeamName: "me", Score: 500}}
+	if m := standingMode(lb, "me", 300, 500); m != 1 {
+		t.Fatalf("chase: %d", m)
+	}
+	if m := standingMode(lb, "me", 100, 500); m != 0 {
+		t.Fatalf("too early: %d", m)
+	}
+	if m := standingMode(lb, "c", 300, 500); m != -1 {
+		t.Fatalf("safe: %d", m)
+	}
+	if m := standingMode(lb, "d", 300, 500); m != 0 {
+		t.Fatalf("close behind: %d", m)
+	}
+	if m := standingMode(lb, "x", 300, 500); m != 0 {
+		t.Fatalf("unknown: %d", m)
+	}
+}
+
+func TestReactiveFactor(t *testing.T) {
+	cases := []struct{ heat, rel, want float64 }{
+		{0.5, 1.5, 0.7}, {0.5, 0.8, 1.2}, {0.5, 1.1, 1}, {0.05, 1.5, 1.3}, {0.05, 0.8, 1}, {0.2, 1.5, 1}, {0, 1.5, 1},
+	}
+	for _, c := range cases {
+		if got := reactiveFactor(c.heat, c.rel); got != c.want {
+			t.Fatalf("heat %v rel %v: got %v want %v", c.heat, c.rel, got, c.want)
+		}
+	}
+}

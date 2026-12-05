@@ -80,7 +80,10 @@ type SpiceStrategy struct {
 	premium            float64 // SupPremiumAdapt: current supplier premium (0 = not started)
 	stuckEMA, subEMA   float64 // SupPremiumAdapt: smoothed stuck contracts and submissions per tick
 	lastSubmitted      int
-	stuckAt            map[int64]int64 // SupStuckMemory: supplier -> last tick one of our contracts was stuck QUEUED there
+	posMode            int               // PosAdapt: -1 safe, 0 normal, +1 chase
+	bufMult            map[int64]float64 // SupBufferAdapt: per store multiplier on TargetBuffer
+	cashFrac           float64           // SupCashAdapt: current stock cash share (0 = not started)
+	stuckAt            map[int64]int64   // SupStuckMemory: supplier -> last tick one of our contracts was stuck QUEUED there
 }
 
 // NewSpice creates the strategy.
@@ -376,16 +379,24 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 			queuedAt[c.SupplierId] = true
 		}
 	}
+	if s.cfg.P.PosAdapt {
+		m := standingMode(snap.Leaderboard, snap.TeamName, t, T)
+		if m != s.posMode {
+			slog.Info("standing: mode", "mode", m, "tick", t)
+		}
+		s.posMode = m
+	}
 	premium := s.cfg.P.SupRushPremium
 	if s.cfg.P.SupPremiumAdapt && s.premium > 0 {
 		premium = s.premium
 	}
 	supply := supplyTick{
-		cash: float64(bal), budget: float64(bal) * s.cfg.P.CashForStock, storesLeft: len(snap.MyStores),
+		cash: float64(bal), budget: float64(bal) * s.stockShare(), storesLeft: len(snap.MyStores),
 		ordered: map[int64]int{}, queuedAt: queuedAt,
 		rushing: rushing, cancelled: cancelled,
-		premium: premium,
-		slots:   contractSlots(s.cfg.P.SupContractBudget, s.supplySubmitted, live, T-t),
+		premium:      premium,
+		allContested: s.cfg.P.SupPremiumAdapt && stuckRate(s.stuckEMA, s.subEMA) > 0.15,
+		slots:        contractSlots(s.cfg.P.SupContractBudget, s.supplySubmitted, live, T-t),
 	}
 	for _, st := range snap.MyStores {
 		cust, shared := s.customers(snap, st)
@@ -428,6 +439,21 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 		forecast := s.priceStore(ctx, k, sups)
 		s.orderStock(ctx, k, forecast, sups, &supply, s.client.SubmitContract)
 	}
+	if s.cfg.P.SupCashAdapt {
+		old := s.stockShare()
+		s.cashFrac = adaptCashShare(old, s.cfg.P.CashForStock, supply.stockout && supply.budgetLimited)
+		if s.cashFrac != old && t%10 == 0 {
+			slog.Info("contracts: cash share", "share", s.cashFrac)
+		}
+	}
+}
+
+// stockShare: fraction of cash one tick of ordering may prepay (CashForStock, or adapted).
+func (s *SpiceStrategy) stockShare() float64 {
+	if s.cfg.P.SupCashAdapt && s.cashFrac > 0 {
+		return s.cashFrac
+	}
+	return s.cfg.P.CashForStock
 }
 
 var durRe = regexp.MustCompile(`limit of (\d+) ticks`)

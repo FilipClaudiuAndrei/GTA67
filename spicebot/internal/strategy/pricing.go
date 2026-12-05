@@ -47,6 +47,13 @@ func (s *SpiceStrategy) priceStore(ctx context.Context, k storeTick, sups []clie
 	case float64(k.avail) < forecast:
 		price = int64(math.Ceil(k.e.R * (1 - float64(k.avail)/math.Max(1, k.maxDemand)))) // rationing
 	default:
+		if s.posMode == 1 {
+			cut := s.cfg.P.PosChaseCut
+			if cut <= 0 {
+				cut = 0.04
+			}
+			p = math.Max(k.e.cEff*1.05, p*(1-cut)) // chase volume and rating, never near cost
+		}
 		price = int64(math.Round(p))
 	}
 	if price < 1 {

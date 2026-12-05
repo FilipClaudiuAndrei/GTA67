@@ -57,41 +57,45 @@ type Params struct {
 	LearnRate       float64 // how fast an estimate replaces the current value (0..1)
 
 	// Auction v2 (2026-12-05 design). Defaults keep the original behaviour.
-	AucPollMs            int64   // auction loop period in ms (0 = 100)
-	AucTiming            bool    // RTT-aware final shot; skip bids whose cooldown would block it
-	AucFinalMs           int64   // final shot when msLeft <= max(AucFinalMs, 2*RTT) (AucTiming)
-	AucShrink            float64 // pull the relative store score toward 1: rel = 1 + AucShrink*(rel-1) (1 = off)
-	AucDNQFrac           float64 // no store after this fraction of rounds: raise the cap (0 = off)
-	AucDNQRamp           float64 // extra cap multiplier reached when all rounds are gone (AucDNQFrac)
-	AucMarket            bool    // cap bids at what rivals paid so far for similar stores (contrarian)
-	AucMarketMult        float64 // cap = AucMarketMult * market price per unit of relative score * rel
-	AucMarketMin         int     // closed rounds with a price needed before the market cap applies
-	AucRivalBudget       bool    // never bid more than richest rival that can still win + 1 (GET /leaderboard)
-	AucTwoPhase          bool    // first store: only top stores at full price; second store: cheap until late
-	AucTopFrac           float64 // phase 1: "top" = this best fraction of the map's stores (static score)
-	AucOffTop            float64 // phase 1: bid multiplier on stores outside the top (0 = skip them)
-	AucSecondMult        float64 // phase 2: bid multiplier on the second store before AucSecondLate
-	AucSecondLate        float64 // phase 2: after this fraction of rounds, bid the second store normally
-	AucMarketMemory      bool    // seed the market cap with prices paid in earlier games (--memory)
-	SupCreditCancelled   bool
-	SupSplitOrders       bool
-	SupContractBudget    float64 // fraction of documented contract limits to use; zero disables
-	SupRushThreshold     float64 // increase in supplier utilization that signals a rush; zero disables
-	SupRushPremium       float64 // maximum fraction over list to offer when supply is contested
-	SupQuietDuration     float64 // fraction of the allowed duration to use without a rush; zero disables
-	SupProtectShelf      bool    // reserve space for deliveries even if sales stop
-	SupTickBudget        bool    // one stock budget per tick (cash*CashForStock), shared across stores
-	SupOverflowCancel    float64 // shelf fill ratio at which we cancel the longest active contract of that store (0 = off)
-	SupStuckMemory       int     // ticks to remember a supplier where our contract got stuck QUEUED; it counts as contested (0 = off)
-	SupStuckAfter        int     // cancel a contract still QUEUED this many ticks after submit (0 = 2, the old rule)
-	SupEffectivePick     bool    // pick the supplier with the lowest price we would really offer (list, or list+premium where contested)
-	SupQueueAware        bool    // count a supplier's queuedQuantity (if the server exposes it) as used capacity
-	SupFreeShare         float64 // take at most this share of a supplier's free capacity per order, so it fits even if rivals take some (0 = off)
-	AucKeepWon           bool    // auction reserve also keeps first-stock cash for stores we already won
-	AucReserveDurFrac    float64 // reserve sized for max(InitDuration, this fraction of max contract duration D) ticks (0 = off)
-	SupPremiumAdapt      bool    // thermostat: raise SupRushPremium while our orders get stuck in queues, lower it when they don't
-	SupPremiumMax        float64 // upper bound for the adapted premium (0 = 0.5)
-	SupContestedDuration float64 // fraction of normal duration to prepay at contested suppliers (0 = off)
+	AucPollMs          int64   // auction loop period in ms (0 = 100)
+	AucTiming          bool    // RTT-aware final shot; skip bids whose cooldown would block it
+	AucFinalMs         int64   // final shot when msLeft <= max(AucFinalMs, 2*RTT) (AucTiming)
+	AucShrink          float64 // pull the relative store score toward 1: rel = 1 + AucShrink*(rel-1) (1 = off)
+	AucDNQFrac         float64 // no store after this fraction of rounds: raise the cap (0 = off)
+	AucDNQRamp         float64 // extra cap multiplier reached when all rounds are gone (AucDNQFrac)
+	AucMarket          bool    // cap bids at what rivals paid so far for similar stores (contrarian)
+	AucMarketMult      float64 // cap = AucMarketMult * market price per unit of relative score * rel
+	AucMarketMin       int     // closed rounds with a price needed before the market cap applies
+	AucRivalBudget     bool    // never bid more than richest rival that can still win + 1 (GET /leaderboard)
+	AucTwoPhase        bool    // first store: only top stores at full price; second store: cheap until late
+	AucTopFrac         float64 // phase 1: "top" = this best fraction of the map's stores (static score)
+	AucOffTop          float64 // phase 1: bid multiplier on stores outside the top (0 = skip them)
+	AucSecondMult      float64 // phase 2: bid multiplier on the second store before AucSecondLate
+	AucSecondLate      float64 // phase 2: after this fraction of rounds, bid the second store normally
+	AucMarketMemory    bool    // seed the market cap with prices paid in earlier games (--memory)
+	SupCreditCancelled bool
+	SupSplitOrders     bool
+	SupContractBudget  float64 // fraction of documented contract limits to use; zero disables
+	SupRushThreshold   float64 // increase in supplier utilization that signals a rush; zero disables
+	SupRushPremium     float64 // maximum fraction over list to offer when supply is contested
+	SupQuietDuration   float64 // fraction of the allowed duration to use without a rush; zero disables
+	SupProtectShelf    bool    // reserve space for deliveries even if sales stop
+	SupTickBudget      bool    // one stock budget per tick (cash*CashForStock), shared across stores
+	SupOverflowCancel  float64 // shelf fill ratio at which we cancel the longest active contract of that store (0 = off)
+	SupStuckMemory     int     // ticks to remember a supplier where our contract got stuck QUEUED; it counts as contested (0 = off)
+	SupStuckAfter      int     // cancel a contract still QUEUED this many ticks after submit (0 = 2, the old rule)
+	SupEffectivePick   bool    // pick the supplier with the lowest price we would really offer (list, or list+premium where contested)
+	SupQueueAware      bool    // count a supplier's queuedQuantity (if the server exposes it) as used capacity
+	SupFreeShare       float64 // take at most this share of a supplier's free capacity per order, so it fits even if rivals take some (0 = off)
+	AucKeepWon         bool    // auction reserve also keeps first-stock cash for stores we already won
+	AucReserveDurFrac  float64 // reserve sized for max(InitDuration, this fraction of max contract duration D) ticks (0 = off)
+	SupBufferAdapt     bool    // thermostat per store: empty shelf -> TargetBuffer x1.15, shelf 80% full -> x0.85 (bounds 0.5x..2.5x)
+	SupCashAdapt       bool    // thermostat: raise the stock cash share while cash blocks orders for empty shelves, drift back otherwise
+	AucReactive        bool    // react to how rivals bid: hot market (they overpay) -> let them have top stores, buy cheaper ones; cold market -> grab top stores
+	PosAdapt           bool    // leaderboard dial: outside the top 3 and far behind -> chase (cheaper price, more stock); safely top 3 -> safe (less stock)
+	PosChaseCut        float64 // chase mode: price cut fraction (0 = 0.04)
+	SupPremiumAdapt    bool    // thermostat: raise SupRushPremium while our orders get stuck in queues, lower it when they don't
+	SupPremiumMax      float64 // upper bound for the adapted premium (0 = 0.5)
 
 	// Pricing (Ana)
 	PrcDamped          bool
@@ -185,8 +189,8 @@ func clampLoadedParams(path string, p *Params) {
 	p.SupStuckMemory = max(0, p.SupStuckMemory)
 	p.SupStuckAfter = max(0, p.SupStuckAfter)
 	clampF("SupPremiumMax", &p.SupPremiumMax, 0, 1, def.SupPremiumMax)
+	clampF("PosChaseCut", &p.PosChaseCut, 0, 0.3, def.PosChaseCut)
 	clampF("SupFreeShare", &p.SupFreeShare, 0, 1, def.SupFreeShare)
-	clampF("SupContestedDuration", &p.SupContestedDuration, 0, 1, def.SupContestedDuration)
 	clampF("AucReserveDurFrac", &p.AucReserveDurFrac, 0, 1, def.AucReserveDurFrac)
 
 	// Auction bidding

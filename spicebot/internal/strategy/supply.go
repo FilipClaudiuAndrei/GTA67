@@ -21,15 +21,18 @@ const (
 )
 
 type supplyTick struct {
-	cash       float64
-	budget     float64 // SupTickBudget: what is left of this tick's stock budget
-	storesLeft int     // SupTickBudget: stores not yet ordered for this tick
-	ordered    map[int64]int
-	queuedAt   map[int64]bool
-	rushing    map[int64]bool
-	cancelled  map[int64]bool
-	slots      int
-	premium    float64 // supplier premium for contested suppliers (SupRushPremium, or adapted)
+	cash          float64
+	budget        float64 // SupTickBudget: what is left of this tick's stock budget
+	storesLeft    int     // SupTickBudget: stores not yet ordered for this tick
+	ordered       map[int64]int
+	queuedAt      map[int64]bool
+	rushing       map[int64]bool
+	cancelled     map[int64]bool
+	slots         int
+	stockout      bool    // SupCashAdapt: a store had an empty shelf this tick
+	budgetLimited bool    // SupCashAdapt: an order was cut by the cash budget this tick
+	premium       float64 // supplier premium for contested suppliers (SupRushPremium, or adapted)
+	allContested  bool    // SupPremiumAdapt: our stuck rate is high, so treat every supplier as contested
 }
 
 // orderStock submits this tick's supplier contracts for one store.
@@ -37,8 +40,26 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 	if k.t >= k.T-2 {
 		return // a new contract could not deliver enough before the end
 	}
+	buf := s.cfg.P.TargetBuffer
+	if k.inv == 0 && k.t > 3 {
+		supply.stockout = true
+	}
+	if s.cfg.P.SupBufferAdapt {
+		if s.bufMult == nil {
+			s.bufMult = map[int64]float64{}
+		}
+		m := adaptBufMult(s.bufMult[k.st.StoreId], k.inv, k.st.ShelfCapacity, k.t)
+		s.bufMult[k.st.StoreId] = m
+		buf *= m
+	}
+	switch s.posMode {
+	case 1:
+		buf *= 1.2
+	case -1:
+		buf *= 0.85
+	}
 	invEnd := math.Max(0, float64(k.inv+k.del1)-forecast)
-	target := forecast + (taperBuffer(s.cfg.P.TargetBuffer, k.T, k.t, k.e.D)*forecast-invEnd)/s.cfg.P.TargetSmoothing
+	target := forecast + (taperBuffer(buf, k.T, k.t, k.e.D)*forecast-invEnd)/s.cfg.P.TargetSmoothing
 	target = math.Max(0, math.Min(target, float64(k.st.ShelfCapacity)-invEnd))
 	need := int(math.Round(target)) - k.del2
 	if need < int(math.Max(3, s.cfg.P.MinOrderFrac*forecast)) {
@@ -100,11 +121,16 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 				break
 			}
 			chunkDur = qd
-		} else {
+		}
+		claim := 0 // capacity we count as taken at this supplier this tick
+		if !full {
 			free := sp.CapacityPerTick - sp.UsedCapacity - supply.ordered[sp.Id]
 			qty = minInt(qty, shareOfFree(free, p.SupFreeShare))
+			if p.SupFreeShare > 0 && p.SupFreeShare < 1 {
+				claim = free // one order per supplier per tick: no 1-unit order spam
+			}
 		}
-		contested := supply.rushing[sp.Id] || supply.queuedAt[sp.Id]
+		contested := supply.rushing[sp.Id] || supply.queuedAt[sp.Id] || supply.allContested
 		price := offerPrice(sp.PricePerUnit, full, supply.queuedAt[sp.Id], p)
 		if p.SupRushPremium > 0 {
 			price = rushOffer(sp.PricePerUnit, s.lastPrice[k.st.StoreId], contested, supply.premium)
@@ -116,9 +142,6 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 		if !contested && p.SupQuietDuration > 0 {
 			d = max(3, int(math.Ceil(float64(chunkDur)*p.SupQuietDuration)))
 		}
-		if contested && p.SupContestedDuration > 0 && chunkDur > 3 {
-			d = max(3, int(math.Ceil(float64(chunkDur)*p.SupContestedDuration)))
-		}
 		if p.SupProtectShelf {
 			qty = min(qty, int(room/2))
 			if qty <= 0 {
@@ -126,11 +149,12 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 			}
 			d = min(d, int(room/int64(qty))+1)
 		}
-		budget := supply.cash * p.CashForStock
+		budget := supply.cash * s.stockShare()
 		if p.SupTickBudget {
 			budget = math.Min(storeBudget, supply.budget)
 		}
 		if cost := float64(price) * float64(qty) * float64(d); cost > budget {
+			supply.budgetLimited = true
 			d = int(budget / (float64(price) * float64(qty)))
 			if d < 3 {
 				qty = int(budget / (float64(price) * 3))
@@ -149,7 +173,7 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 			break
 		}
 		slog.Info("contracts: submitted", "store", k.st.StoreName, "supplier", sp.Name, "qty", qty, "dur", d, "price", price, "queued", full)
-		supply.ordered[sp.Id] += qty
+		supply.ordered[sp.Id] += max(qty, claim)
 		supply.slots--
 		if full {
 			supply.queuedAt[sp.Id] = true // one deliberately queued contract per supplier
@@ -261,6 +285,61 @@ func shareOfFree(free int, share float64) int {
 		return free
 	}
 	return max(1, min(free, int(float64(free)*share)))
+}
+
+// adaptBufMult: per store thermostat on the stock buffer. An empty shelf loses sales
+// (raise 15%); a shelf 80% full risks discarded deliveries and idle cash (lower 15%).
+func adaptBufMult(m float64, inv, shelf int, t int64) float64 {
+	if m <= 0 {
+		m = 1
+	}
+	switch {
+	case inv == 0 && t > 3:
+		m *= 1.15
+	case shelf > 0 && float64(inv) >= 0.8*float64(shelf):
+		m *= 0.85
+	}
+	return math.Max(0.5, math.Min(2.5, m))
+}
+
+// adaptCashShare: while cash cuts orders for an empty shelf, prepay more (x1.1, max
+// min(0.95, 1.5*base)); otherwise drift back toward base.
+func adaptCashShare(cur, base float64, starved bool) float64 {
+	if cur <= 0 {
+		cur = base
+	}
+	if starved {
+		return math.Min(math.Min(0.95, 1.5*base), cur*1.1)
+	}
+	return math.Max(base, cur*0.97)
+}
+
+// standingMode reads the public leaderboard after the first quarter of the game.
+// Goal is a safe top-3 place: +1 (chase) when we are outside the top 3 and below 80% of
+// the 3rd score; -1 (safe) when we are top 3 and at least 15% above the 4th; else 0.
+func standingMode(lb []client.LeaderboardEntry, me string, t, T int64) int {
+	if T <= 0 || t*4 < T || len(lb) < 4 {
+		return 0
+	}
+	sorted := append([]client.LeaderboardEntry(nil), lb...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Score > sorted[j].Score })
+	rank := -1
+	for i, e := range sorted {
+		if e.TeamName == me {
+			rank = i
+		}
+	}
+	if rank < 0 {
+		return 0
+	}
+	mine := float64(sorted[rank].Score)
+	switch {
+	case rank >= 3 && mine < 0.8*float64(sorted[2].Score):
+		return 1
+	case rank < 3 && mine >= 1.15*float64(sorted[3].Score):
+		return -1
+	}
+	return 0
 }
 
 func cheapest(sups []client.Supplier) *client.Supplier {
