@@ -71,3 +71,28 @@ All 10 games finished with 200 seats and 500 ticks logged per game. Wall time wa
 Among JSON presets, top-three finishers logged fewer empty inventory samples (114/581, 20% versus 3,712/6,186, 60%). Median inferred auction spend per tracked win was 4 versus 5, and median quoted price was 39 versus 40. They averaged 340 instrumented stuck contracts against 353 for the others. Both candidates paid a median of 5 for their tracked wins. The submissions log showed no deliberate full-supplier queue orders in either group. Both original playbots acquired no stores in all games.
 
 Next candidate `clod-short-contested.json` changes only `SupContestedDuration`, which defaults to zero. At 0.5 it halves the prepayment duration when the selected supplier is already contested, rounding up and respecting the three-tick minimum. The candidate tests whether reducing the size of each cash commitment preserves supply access more effectively than filtering out small orders. This can also give up useful secured capacity sooner. The paired test uses the same lineup as above with the new candidate in the three experimental seats.
+
+## Batch 3 | loop3 | Shorter contested contracts
+
+All 10 games finished with 200 seats and 500 ticks logged per game. Wall time was 21m 11s on five servers with a 1,800-second timeout per game.
+
+| Preset | Entries | Mean rank | Top 3 | Collapses | Mean score |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sniper | 10 | 3.50 | 7/10 | 0 | 1,601,539 |
+| shark | 10 | 4.30 | 6/10 | 0 | 1,556,749 |
+| competition | 30 | 7.80 | 3/30 | 0 | 782,363 |
+| combo | 20 | 8.20 | 1/20 | 0 | 771,456 |
+| clod-short-contested | 30 | 8.23 | 6/30 | 5 | 876,016 |
+| anti-queue-reserve | 30 | 9.63 | 5/30 | 10 | 796,230 |
+| hoarder | 10 | 12.80 | 1/10 | 0 | 263,654 |
+| playbot | 20 | 13.30 | 0/20 | 0 | 97,006 |
+| naive | 10 | 15.00 | 0/10 | 0 | 85,262 |
+| anti-queue-adapt | 30 | 17.53 | 1/30 | 29 | 124,178 |
+
+**Kept as the experiment candidate.** Shorter contested contracts improved mean rank in seven games and worsened it in three. The new candidate improved mean rank by 1.40 and halved collapses relative to the old candidate. The competition preset had a better mean rank and zero collapses in this batch.
+
+Median duration fell from 50 to 25 ticks, and median upfront cost fell from 1,380 to 1,100 credits. The candidate submitted more orders (47,559 versus 40,167) and logged more stuck orders (27,946 versus 24,713). The logged stuck count as a share of submissions fell from 62% to 59%. Empty inventory samples fell from 50% to 44%. The candidates paid a median of 5 credits per tracked auction win and quoted median selling prices of 38 and 40, respectively. Neither logged deliberate full-supplier queue submissions.
+
+Among JSON presets, top-three entries showed empty inventory in 385/781 status samples (49%) versus 3,827/6,067 (63%). Their median winning bid proxy was 5 credits in both groups, and their median quoted selling price was 40 versus 39. They logged more stuck orders per entry (532 versus 456), with instrumentation varying by preset.
+
+The focused unit test, `go vet ./...`, and `go test -race ./...` passed. The loop stopped before Batch 4 as requested. Next idea for a future run is to compare `SupContestedDuration: 0.75` against the kept 0.5 preset under the same lineup. A smaller reduction may retain supplier capacity longer while preserving some cash.
