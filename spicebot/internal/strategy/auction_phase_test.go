@@ -104,3 +104,9 @@ func TestMarketMemoryRoundTrip(t *testing.T) {
 		t.Fatalf("got %+v %v", got, err)
 	}
 }
+
+func TestSawAuction(t *testing.T) {
+	if !sawAuction(20, 40) || sawAuction(19, 40) || sawAuction(0, 0) {
+		t.Error("half of the rounds needed")
+	}
+}

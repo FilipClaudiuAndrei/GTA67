@@ -347,7 +347,7 @@ func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) 
 	if s.cfg.P.AucMarket && !panicDNQ && ramp <= 1 {
 		rate, n := marketRate(snap.RoundPrices, snap.RoundWinners, s.auc.rels(), snap.TeamName)
 		if s.cfg.P.AucMarketMemory {
-			rate, n = withMarketPrior(rate, n, s.market, s.auc.startBalance(bal), s.cfg.P.AucMarketMin)
+			rate, n = withMarketPrior(rate, n, s.market, s.auc.startBalance(bal), s.cfg.P.AucMarketMin-1)
 		}
 		if n >= s.cfg.P.AucMarketMin {
 			bid = math.Min(bid, math.Max(float64(set.MinBid), s.cfg.P.AucMarketMult*rate*rel))
@@ -636,6 +636,7 @@ func phaseFactor(myWins, slotsLeft, closed, nStores int, rank float64, p params.
 
 // withMarketPrior blends the live market rate with earlier games' rate (scaled by our
 // starting cash), counting the memory as weight closed rounds. n is the evidence count.
+// The caller passes AucMarketMin-1, so at least one live round is needed before the cap applies.
 func withMarketPrior(rate float64, n int, m learn.MarketMemory, startBal int64, weight int) (float64, int) {
 	if m.Games == 0 || m.RateFrac <= 0 || startBal <= 0 || weight <= 0 {
 		return rate, n

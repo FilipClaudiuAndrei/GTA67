@@ -477,6 +477,12 @@ func (s *SpiceStrategy) saveMemory(snap game.Snapshot) {
 		return
 	}
 	s.memSaved = true
+	if !sawAuction(len(snap.RoundWinners), len(w.Stores)) {
+		// Restarted after (most of) the auction: we saw too little to learn from,
+		// and saving would count this game twice. Keep the file as it is.
+		slog.Info("memory: not saved, auction mostly missed (restart)", "closedSeen", len(snap.RoundWinners), "stores", len(w.Stores))
+		return
+	}
 	cur := map[string]learn.TeamProfile{}
 	for team := range w.TeamDisplayNames {
 		if team == snap.TeamName || team == "Spectator" {
@@ -526,4 +532,9 @@ func adoptDemand(prior, cur, est float64, ok bool, p params.Params) float64 {
 		return cur
 	}
 	return cur + p.LearnRate*(est-cur)
+}
+
+// sawAuction: this process saw at least half of the auction rounds close.
+func sawAuction(closedSeen, nStores int) bool {
+	return nStores > 0 && 2*closedSeen >= nStores
 }

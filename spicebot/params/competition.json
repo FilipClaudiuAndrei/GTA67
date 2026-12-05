@@ -1,0 +1,15 @@
+{
+  "BidAggression": 1.371322,
+  "BidStep": 0.231242,
+  "BudgetCap": 0.588023,
+  "CashForStock": 0.583025,
+  "LastShotJump": 0.082346,
+  "Picky": 0.806931,
+  "PriceStep": 0.051519,
+  "QueueOverbid": 0.051776,
+  "SharkAvoid": 0.377623,
+  "SnipeFrac": 0.073423,
+  "TargetBuffer": 0.401797,
+  "Undercut": 0.062128,
+  "ValueCap": 0.539212
+}
