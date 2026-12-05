@@ -76,6 +76,16 @@ type Params struct {
 	SupRushPremium     float64 // maximum fraction over list to offer when supply is contested
 	SupQuietDuration   float64 // fraction of the allowed duration to use without a rush; zero disables
 	SupProtectShelf    bool    // reserve space for deliveries even if sales stop
+
+	// Pricing strategy. Defaults keep the original behaviour.
+	PrcDamped          bool
+	PrcScaleUndercut   bool
+	PrcSolo            bool
+	PrcRivalSheet      bool
+	PrcNoiseRatio      float64 // minimum relative rating movement
+	PrcStepScale       float64
+	PrcHighRatingRatio float64 // fraction of maximum rating
+	PrcLateFraction    float64 // remaining fraction at which downward reactions stop
 }
 
 // Default returns the original spicebot constants.
@@ -88,6 +98,7 @@ func Default() Params {
 		BEarly: 0.4, BLateFrac: 0.5, BSolo: 1.3, CMin: 0.4, CMax: 1.3,
 		Undercut: 0.05, TargetBuffer: 0.5, TargetSmoothing: 3, MinOrderFrac: 0.05,
 		CashForStock: 0.6, InitDuration: 5, EndgameTicks: 3, ChunkQty: 50, CancelAndRoll: true,
+		PrcNoiseRatio: .005, PrcStepScale: .5, PrcHighRatingRatio: .9, PrcLateFraction: .1,
 		PriceStep: 0.03, MinPriceMult: 0.3, MinMargin: 0.05, LearnDemand: true, LearnRate: 0.2,
 		AucFinalMs: 250, AucShrink: 1, AucDNQRamp: 1, AucMarketMult: 1.3, AucMarketMin: 3,
 	}
@@ -204,6 +215,10 @@ func clampLoadedParams(path string, p *Params) {
 		p.PriceAtCost = false
 		slog.Warn("params: clamped PriceAtCost to false (reserved for --persona warrior)", "file", path)
 	}
+	clampF("PrcNoiseRatio", &p.PrcNoiseRatio, 0, 1, def.PrcNoiseRatio)
+	clampF("PrcStepScale", &p.PrcStepScale, 0, 1, def.PrcStepScale)
+	clampF("PrcHighRatingRatio", &p.PrcHighRatingRatio, 0, 1, def.PrcHighRatingRatio)
+	clampF("PrcLateFraction", &p.PrcLateFraction, 0, 1, def.PrcLateFraction)
 	clampF("PriceStep", &p.PriceStep, 0.0, 0.25, def.PriceStep)
 	clampF("MinPriceMult", &p.MinPriceMult, 0.10, 1.0, def.MinPriceMult)
 	clampF("MinMargin", &p.MinMargin, 0.01, 2.0, def.MinMargin)
