@@ -18,7 +18,6 @@ import (
 	"log/slog"
 	"math"
 	"regexp"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -48,27 +47,27 @@ type SpiceStrategy struct {
 	client *client.Client
 	state  *game.State
 
-	mu         sync.Mutex
-	world      *client.WorldState
-	balance    int64
-	category   string
-	tier       string
-	maxDur     int   // D, probed during PLAYING (0 = unknown)
-	lastTick   int64 // last PLAYING tick processed
-	lastPrice  map[int64]int64
-	nextBidAt  time.Time
-	myBid      map[int64]int64 // roundId -> our last accepted bid (snapshots can be ~250 ms stale)
-	roundMs    int64           // auction round length, learned from the longest time-left seen
-	prof       *learn.Profiler
-	pending    []sub             // submitted contracts not yet in the snapshot
-	mult       map[int64]float64 // zone price reader: price multiplier per store
-	prevRating map[int64]float64
-	est        *learn.DemandEstimator // learns the hidden demand constants live
-	prevInv    map[int64]int
-	prevDel1   map[int64]int
-	prevTick   map[int64]int64
-	priorD     float64 // demand constants we started with (flags)
-	priorK     float64
+	mu                 sync.Mutex
+	world              *client.WorldState
+	balance            int64
+	category           string
+	tier               string
+	maxDur             int   // D, probed during PLAYING (0 = unknown)
+	lastTick           int64 // last PLAYING tick processed
+	lastPrice          map[int64]int64
+	nextBidAt          time.Time
+	myBid              map[int64]int64 // roundId -> our last accepted bid (snapshots can be ~250 ms stale)
+	roundMs            int64           // auction round length, learned from the longest time-left seen
+	prof               *learn.Profiler
+	pending            []sub             // submitted contracts not yet in the snapshot
+	mult               map[int64]float64 // zone price reader: price multiplier per store
+	prevRating         map[int64]float64
+	est                *learn.DemandEstimator // learns the hidden demand constants live
+	prevInv            map[int64]int
+	prevDel1           map[int64]int
+	prevTick           map[int64]int64
+	priorD             float64 // demand constants we started with (flags)
+	priorK             float64
 	mem                map[string]learn.TeamProfile // profiles from earlier games
 	memSaved           bool
 	rivalVisChecked    bool
@@ -162,36 +161,6 @@ func (s *SpiceStrategy) gameLength(D int) int64 {
 
 // ---------------------------------------------------------------- auction
 
-func (s *SpiceStrategy) auctionLoop(ctx context.Context) {
-	tk := time.NewTicker(100 * time.Millisecond)
-	defer tk.Stop()
-	var lastWorld time.Time
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tk.C:
-		}
-		snap := s.state.Snapshot()
-		if snap.Phase == "PLAYING" || snap.Phase == "FINISHED" {
-			return // the auction is over; OnTick takes it from here
-		}
-		if time.Since(lastWorld) > 2*time.Second {
-			lastWorld = time.Now()
-			s.refreshWorld(ctx)
-			s.setOpeningPrices(ctx)
-		}
-		if len(snap.ActiveAuctions) == 0 || s.getWorld() == nil {
-			continue
-		}
-		for _, a := range snap.ActiveAuctions {
-			if a != nil && a.Status != "CLOSED" {
-				s.maybeBid(ctx, snap, a)
-			}
-		}
-	}
-}
-
 func (s *SpiceStrategy) refreshWorld(ctx context.Context) {
 	w, err := s.client.GetWorld(ctx)
 	if err != nil {
@@ -226,267 +195,6 @@ func (s *SpiceStrategy) setOpeningPrices(ctx context.Context) {
 			s.setPrice(ctx, st.Id, 1_000_000, snap.Suppliers[0])
 		}
 	}
-}
-
-func (s *SpiceStrategy) maybeBid(ctx context.Context, snap game.Snapshot, a *client.AuctionEvent) {
-	if a.CurrentLeader == snap.TeamName || s.myBid[a.RoundId] > a.CurrentHighBid {
-		return // we lead (or our newer bid has not reached the snapshot yet)
-	}
-	w := s.getWorld()
-	if w == nil {
-		return
-	}
-	now := time.Now()
-	left := a.EndsAtEpochMs - now.UnixMilli()
-	if left > s.roundMs {
-		s.roundMs = left // the longest time-left we have seen is the round length
-	}
-	set := w.AuctionSettings
-	cooldown := set.BidCooldownMs
-	if cooldown <= 0 {
-		cooldown = 500
-	}
-	if left > snipeWindow(s.roundMs, cooldown, s.cfg.P) || left <= 0 || now.Before(s.nextBidAt) {
-		return
-	}
-	maxBid := s.maxBid(snap, a)
-	if maxBid <= a.CurrentHighBid {
-		return
-	}
-	step := int64(float64(a.CurrentHighBid) * s.cfg.P.BidStep)
-	if step < 1 {
-		step = 1
-	}
-	amount := a.CurrentHighBid + step
-	if left <= cooldown+s.cfg.P.LastShotMarginMs { // last realistic shot: a big jump, still capped by our ceiling
-		jump := a.CurrentHighBid + int64(float64(a.CurrentHighBid)*s.cfg.P.LastShotJump) + step
-		if jump > amount {
-			amount = jump
-		}
-	}
-	if amount < set.MinBid {
-		amount = set.MinBid
-	}
-	if amount > maxBid {
-		amount = maxBid
-	}
-	if amount <= a.CurrentHighBid {
-		return
-	}
-	s.nextBidAt = now.Add(time.Duration(cooldown+50) * time.Millisecond)
-	slog.Info("auction: bid", "store", a.StoreName, "amount", amount, "high", a.CurrentHighBid, "max", maxBid, "msLeft", left)
-	if err := s.client.PlaceBid(ctx, a.RoundId, amount); err != nil {
-		slog.Warn("auction: bid failed", "err", err)
-		return
-	}
-	s.myBid[a.RoundId] = amount
-}
-
-// maxBid computes our ceiling for this round (doc 2.3-2.6).
-func (s *SpiceStrategy) maxBid(snap game.Snapshot, a *client.AuctionEvent) int64 {
-	bid, set := s.maxBidFloat(snap, a)
-	if math.IsNaN(bid) || math.IsInf(bid, 0) || bid <= 0 {
-		return 0
-	}
-	out := int64(bid)
-	if set.MaxBid > 0 && out > set.MaxBid {
-		out = set.MaxBid
-	}
-	if out < set.MinBid {
-		return 0
-	}
-	return out
-}
-
-func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) (float64, client.AuctionSettings) {
-	s.mu.Lock()
-	w, bal := s.world, s.balance
-	s.mu.Unlock()
-	if w == nil {
-		return 0, client.AuctionSettings{}
-	}
-	set := w.AuctionSettings
-	capStores := set.MaxStoresPerTeam
-	if capStores <= 0 {
-		capStores = 1
-	}
-
-	// Wins so far, per team.
-	wins := map[string]int{}
-	for _, winner := range snap.RoundWinners {
-		if winner != "" {
-			wins[winner]++
-		}
-	}
-	leadingElsewhere := 0
-	for _, o := range snap.ActiveAuctions {
-		if o != nil && o.RoundId != a.RoundId && o.CurrentLeader == snap.TeamName {
-			leadingElsewhere++
-		}
-	}
-	slotsLeft := capStores - wins[snap.TeamName] - leadingElsewhere
-	if slotsLeft <= 0 {
-		return 0, set
-	}
-
-	nTeams := 0
-	for name := range w.TeamDisplayNames {
-		if name != "Spectator" {
-			nTeams++
-		}
-	}
-	nStores := len(w.Stores)
-	if nTeams == 0 || nStores == 0 {
-		return 0, set
-	}
-	ownable := math.Min(float64(nStores), float64(nTeams*capStores))
-	fOwn := ownable / float64(nStores)
-
-	pop := map[string]float64{}
-	totalPop := 0.0
-	for _, z := range w.Zones {
-		pop[z.Name] = float64(z.Population)
-		totalPop += float64(z.Population)
-	}
-
-	// Expected memberships per zone, learned from the stores seen so far.
-	memberships, seenStores := 0, 0
-	membersSeen := map[string]int{}
-	ownedSeen := map[string]int{}
-	for name, zs := range snap.StoreZones {
-		seenStores++
-		memberships += len(zs)
-		if name == a.StoreName {
-			continue
-		}
-		for _, z := range zs {
-			membersSeen[z]++
-			if snap.RoundWinners[name] != "" {
-				ownedSeen[z]++
-			}
-		}
-	}
-	avgMembers := 0.0
-	if seenStores > 0 && len(w.Zones) > 0 {
-		avgMembers = float64(nStores) * float64(memberships) / float64(seenStores) / float64(len(w.Zones))
-	}
-
-	known := zoneStoreCounts(w.Zones)
-	cust := 0.0
-	soloZones := 0
-	for _, z := range a.ZoneNames {
-		unseen := math.Max(0, avgMembers-1-float64(membersSeen[z]))
-		if n, ok := known[z]; ok {
-			unseen = math.Max(0, float64(n-1-membersSeen[z])) // exact, from zones[].storeIds
-		}
-		rivals := float64(ownedSeen[z]) + unseen*fOwn
-		if s.cfg.Style != "B" && float64(seenStores) < float64(nStores)*s.cfg.P.EarlyPessimismFrac {
-			rivals = float64(ownedSeen[z]) + unseen // winner's curse: pessimistic early
-		}
-		if rivals < 0.5 {
-			soloZones++
-		}
-		cust += pop[z] / (1 + rivals)
-	}
-	avgCust := totalPop / ownable
-
-	closed := len(snap.RoundWinners)
-	remaining := nStores - closed
-	full := 0
-	for _, n := range wins {
-		if n >= capStores {
-			full++
-		}
-	}
-	panicDNQ := wins[snap.TeamName] == 0 && remaining <= (nTeams-full)+1
-
-	T := s.gameLength(0)
-	D := int(math.Max(2, math.Floor(float64(T)*s.cfg.DurationFraction)))
-	e := s.computeEcon(snap.Suppliers, D, T)
-	units := func(c float64, shelf int) float64 {
-		u := c * e.unitsPC
-		if shelf > 0 && u > float64(shelf) {
-			u = float64(shelf)
-		}
-		return u
-	}
-	uStore := units(cust, a.ShelfCapacity)
-	uAvg := units(avgCust, 0)
-	wc := func(u float64) float64 {
-		return u * e.cMin * float64(s.cfg.P.InitDuration) * s.cfg.P.ReserveSafety
-	}
-	reserve := wc(uStore) + float64(slotsLeft-1)*wc(uAvg)
-	budget := float64(bal) - reserve
-	if panicDNQ && bal > 0 {
-		// Never let working-capital reserve force a 0 bid when we have no store yet
-		// and rounds are running out: keep a survival bid budget.
-		survival := math.Min(float64(bal), math.Max(float64(set.MinBid), float64(bal)*0.25))
-		if budget < survival {
-			budget = survival
-		}
-	}
-	if budget <= 0 {
-		return 0, set
-	}
-	perSlot := budget / float64(slotsLeft)
-	rel := 0.0
-	if uAvg > 0 {
-		rel = uStore / uAvg
-	} else if avgCust > 0 {
-		rel = cust / avgCust
-	}
-
-	var q float64
-	switch s.cfg.Style {
-	case "A":
-		switch {
-		case rel >= s.cfg.P.AHighRel:
-			q = s.cfg.P.AHigh
-		case rel >= s.cfg.P.AMidRel:
-			q = s.cfg.P.AMid
-		default:
-			q = s.cfg.P.ALow
-		}
-	case "B":
-		q = s.cfg.P.BEarly * rel
-		if float64(seenStores) >= float64(nStores)*s.cfg.P.BLateFrac {
-			q = rel
-		}
-		if len(a.ZoneNames) > 0 && soloZones == len(a.ZoneNames) {
-			q *= s.cfg.P.BSolo
-		}
-	default: // C
-		q = math.Max(s.cfg.P.CMin, math.Min(s.cfg.P.CMax, rel))
-	}
-
-	// Never finish the auction without a store.
-	sharks := 0
-	for team := range w.TeamDisplayNames {
-		label := s.prof.Label(team, capStores)
-		if label == "unknown" {
-			label = s.mem[team].Label // nothing seen yet this game: trust earlier games
-		}
-		if team != snap.TeamName && label == "shark" {
-			sharks++
-		}
-	}
-	q *= storeFactor(rel, sharks, slotsLeft, remaining, s.cfg.P)
-	if panicDNQ {
-		q = math.Max(q, 1.0)
-	}
-
-	bid := perSlot * q * s.cfg.P.BidAggression
-	if slotsLeft > 1 {
-		bid = math.Min(bid, budget*s.cfg.P.BudgetCap)
-	} else {
-		bid = math.Min(bid, budget)
-	}
-	if panicDNQ && float64(set.MinBid) <= budget {
-		bid = math.Max(bid, float64(set.MinBid))
-	}
-	value := uStore * (e.pStar - e.cEff) * math.Max(0, float64(T-2))
-	bid = math.Min(bid, s.cfg.P.ValueCap*value)
-	return bid, set
 }
 
 // ---------------------------------------------------------------- playing
@@ -612,100 +320,9 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 		s.prevInv[st.StoreId], s.prevDel1[st.StoreId], s.prevTick[st.StoreId] = inv, del1, t
 		avail := inv + int(math.Min(float64(del1), float64(st.ShelfCapacity-inv)))
 
-		// ---- price (doc 2.2, 2.7, 2.10, 2.11)
-		p := e.pStar
-		if s.cfg.Style == "C" && shared {
-			p = e.pStar * (1 - s.cfg.P.Undercut)
-		}
-		p = s.readZonePrice(snap, st, p, e.cEff, e.R, inv > 0, shared)
-		if s.cfg.P.PriceAtCost {
-			p = e.cEff * 1.02 // sparring warrior
-		}
-		forecast := 0.0
-		if e.R > 0 {
-			forecast = maxDemand * math.Max(0, 1-p/e.R)
-		}
-		var price int64
-		switch {
-		case avail == 0:
-			price = 1_000_000 // nothing to sell: zero willing demand, no stockout penalty
-		case t >= T-s.cfg.P.EndgameTicks:
-			pEnd := math.Max((e.R+e.cMin)/2, e.R*(1-float64(avail)/math.Max(1, maxDemand)))
-			price = int64(math.Ceil(pEnd))
-		case float64(avail) < forecast:
-			price = int64(math.Ceil(e.R * (1 - float64(avail)/math.Max(1, maxDemand)))) // rationing
-		default:
-			price = int64(math.Round(p))
-		}
-		if price < 1 {
-			price = 1
-		}
-		s.setPrice(ctx, st.StoreId, price, sups[0])
-
-		// ---- supply (doc 2.8, 2.9, 2.1)
-		if t >= T-2 {
-			continue // a new contract could not deliver enough before the end
-		}
-		invEnd := math.Max(0, float64(inv+del1)-forecast)
-		target := forecast + (taperBuffer(s.cfg.P.TargetBuffer, T, t, e.D)*forecast-invEnd)/s.cfg.P.TargetSmoothing
-		target = math.Max(0, math.Min(target, float64(st.ShelfCapacity)-invEnd))
-		need := int(math.Round(target)) - del2
-		if need < int(math.Max(3, s.cfg.P.MinOrderFrac*forecast)) {
-			continue
-		}
-		dur := endgameDur(e.D, T, t)
-		if dur < 3 {
-			continue
-		}
-		for need > 0 {
-			qty := minInt(need, s.cfg.P.ChunkQty)
-			sp := cheapestFree(sups, ordered, qty)
-			full := sp == nil
-			chunkDur := dur
-			if full {
-				if s.cfg.P.QueueOverbid <= 0 {
-					break
-				}
-				sp = cheapest(sups) // every supplier is full: queue at the cheapest and outbid the queue
-				qty = minInt(qty, sp.CapacityPerTick)
-				qd, ok := queueChunk(true, queuedAt[sp.Id], dur)
-				if !ok {
-					break
-				}
-				chunkDur = qd
-			} else {
-				qty = minInt(qty, sp.CapacityPerTick-sp.UsedCapacity-ordered[sp.Id])
-			}
-			price := offerPrice(sp.PricePerUnit, full, queuedAt[sp.Id], s.cfg.P)
-			d := chunkDur
-			budget := cash * s.cfg.P.CashForStock
-			if cost := float64(price) * float64(qty) * float64(d); cost > budget {
-				d = int(budget / (float64(price) * float64(qty)))
-				if d < 3 {
-					qty = int(budget / (float64(price) * 3))
-					d = 3
-				}
-			}
-			if qty <= 0 || d < 3 {
-				break
-			}
-			req := client.ContractRequest{SupplierId: sp.Id, StoreId: st.StoreId, QuantityPerTick: qty, OfferedPrice: price, DurationTicks: d}
-			if err := s.client.SubmitContract(ctx, req); err != nil {
-				slog.Warn("contracts: submit failed", "supplier", sp.Name, "qty", qty, "dur", d, "err", err)
-				if m := durRe.FindStringSubmatch(err.Error()); m != nil {
-					s.maxDur, _ = strconv.Atoi(m[1])
-				}
-				break
-			}
-			slog.Info("contracts: submitted", "store", st.StoreName, "supplier", sp.Name, "qty", qty, "dur", d, "price", price, "queued", full)
-			ordered[sp.Id] += qty
-			if full {
-				queuedAt[sp.Id] = true // one deliberately queued contract per supplier
-			}
-			s.pending = append(s.pending, sub{store: st.StoreId, qty: qty, dur: d, tick: t})
-			cash -= float64(price) * float64(qty) * float64(d)
-			need -= qty
-		}
+		k := storeTick{snap: snap, st: st, e: e, T: T, t: t, inv: inv, del1: del1, del2: del2, avail: avail, maxDemand: maxDemand, shared: shared}
+		forecast := s.priceStore(ctx, k, sups)
+		s.orderStock(ctx, k, forecast, sups, ordered, queuedAt, &cash)
 	}
 }
 
@@ -768,84 +385,11 @@ func (s *SpiceStrategy) customers(snap game.Snapshot, st client.StoreState) (flo
 	return cust, shared
 }
 
-func (s *SpiceStrategy) setPrice(ctx context.Context, storeId, price int64, sp client.Supplier) {
-	s.mu.Lock()
-	same := s.lastPrice[storeId] == price
-	s.mu.Unlock()
-	if same {
-		return
-	}
-	req := client.PricingRequest{ProductCategory: sp.ProductCategory, QualityTier: sp.QualityTier, Price: price}
-	if err := s.client.SetPricing(ctx, storeId, req); err != nil {
-		slog.Warn("pricing: set failed", "store", storeId, "err", err)
-		return
-	}
-	s.mu.Lock()
-	s.lastPrice[storeId] = price
-	s.mu.Unlock()
-	slog.Info("pricing: set", "store", storeId, "price", price)
-}
-
-func cheapestFree(sups []client.Supplier, ordered map[int64]int, want int) *client.Supplier {
-	sorted := append([]client.Supplier{}, sups...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].PricePerUnit < sorted[j].PricePerUnit })
-	for i := range sorted {
-		free := sorted[i].CapacityPerTick - sorted[i].UsedCapacity - ordered[sorted[i].Id]
-		if free >= want {
-			return &sorted[i]
-		}
-	}
-	return nil
-}
-
-func cheapest(sups []client.Supplier) *client.Supplier {
-	best := &sups[0]
-	for i := range sups {
-		if sups[i].PricePerUnit < best.PricePerUnit {
-			best = &sups[i]
-		}
-	}
-	return best
-}
-
 func minInt(a, b int) int {
 	if a < b {
 		return a
 	}
 	return b
-}
-
-// offerPrice is the per-unit price we offer a supplier. Queued contracts activate
-// highest offer first, so when the supplier is full (or our last order there queued)
-// we pay QueueOverbid over list to jump the queue. Never below list.
-func offerPrice(list int64, supplierFull, queuedBefore bool, p params.Params) int64 {
-	if (!supplierFull && !queuedBefore) || p.QueueOverbid <= 0 {
-		return list
-	}
-	return int64(math.Ceil(float64(list) * (1 + p.QueueOverbid)))
-}
-
-// snipeWindow is how long before a round closes we start bidding: a fraction of the
-// round, but never less than one cooldown plus the last-shot margin (room for one bid).
-func snipeWindow(roundMs, cooldown int64, p params.Params) int64 {
-	floor := cooldown + p.LastShotMarginMs + 100
-	if w := int64(float64(roundMs) * p.SnipeFrac); w > floor {
-		return w
-	}
-	return floor
-}
-
-// storeFactor scales our bid by what the opponent profiles say: don't fight sharks
-// for the top stores, and wait for better stores while plenty of rounds remain.
-func storeFactor(rel float64, sharks, slotsLeft, roundsLeft int, p params.Params) float64 {
-	f := 1.0
-	if sharks > 0 && rel >= p.AHighRel {
-		f *= p.SharkAvoid
-	}
-	if rel < 1 && roundsLeft > 2*slotsLeft {
-		f *= p.Picky
-	}
-	return f
 }
 
 // sub is a contract we submitted that the contracts stream may not show yet.
@@ -878,113 +422,6 @@ func unseen(pend []sub, cs []client.ContractState, now int64) []sub {
 		}
 	}
 	return out
-}
-
-// priceMult is the zone price reader. Rival prices are hidden, but the server raises
-// our rating when we're under the zone's average price and lowers it when we're over.
-// So while we're in stock in a shared zone, a falling rating means a rival undercuts
-// us: step our price down; a rising one lets us step back up (never above 1).
-func priceMult(m, prevRating, rating float64, inStock, shared bool, p params.Params) float64 {
-	if !shared {
-		return 1
-	}
-	if !inStock {
-		return m // a stockout explains a drop
-	}
-	if rating == prevRating { // clamped at max (or no price signal): drift back towards 1
-		return math.Min(1, m*(1+p.PriceStep/2))
-	}
-	if rating < prevRating {
-		m *= 1 - p.PriceStep
-	} else {
-		m *= 1 + p.PriceStep
-	}
-	return math.Max(p.MinPriceMult, math.Min(1, m))
-}
-
-// readZonePrice adjusts baseP using real rival shelf prices when publicStoreVisibility
-// is ON, falling back identically to the rating-inferred priceMult reader when absent.
-func (s *SpiceStrategy) readZonePrice(snap game.Snapshot, st client.StoreState, baseP, cEff, maxValid float64, inStock, shared bool) float64 {
-	if shared {
-		if rivalAvg, ok := rivalZoneAvgPrice(s.getWorld(), snap, st.StoreId, s.category, s.tier, maxValid); ok {
-			s.prevRating[st.StoreId] = st.Rating
-			target := rivalAvg * (1 - s.cfg.P.Undercut)
-			if target < baseP {
-				return math.Max(target, cEff*(1+s.cfg.P.MinMargin))
-			}
-			return baseP
-		}
-	}
-	if prev, ok := s.prevRating[st.StoreId]; ok {
-		m, seen := s.mult[st.StoreId]
-		if !seen {
-			m = 1
-		}
-		s.mult[st.StoreId] = priceMult(m, prev, st.Rating, inStock, shared, s.cfg.P)
-	}
-	s.prevRating[st.StoreId] = st.Rating
-	if m, ok := s.mult[st.StoreId]; ok {
-		return math.Max(baseP*m, cEff*(1+s.cfg.P.MinMargin))
-	}
-	return baseP
-}
-
-// hasRivalPricing reports whether GET /game/state returned non-null pricing for any rival store.
-func hasRivalPricing(w *client.WorldState, myTeam string) bool {
-	if w == nil {
-		return false
-	}
-	for _, st := range w.Stores {
-		if st.Owner != "" && st.Owner != myTeam && st.Pricing != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// rivalZoneAvgPrice returns the mean valid rival shelf price across zones shared with storeID.
-// Returns (0, false) when rival prices are hidden (null) or no valid rival price (< maxValid) exists.
-func rivalZoneAvgPrice(w *client.WorldState, snap game.Snapshot, storeID int64, category, tier string, maxValid float64) (float64, bool) {
-	if w == nil {
-		return 0, false
-	}
-	rivalIDs := map[int64]bool{}
-	for _, z := range snap.Zones {
-		inZone := false
-		for _, zs := range z.Stores {
-			if zs.StoreId == storeID {
-				inZone = true
-				break
-			}
-		}
-		if !inZone {
-			continue
-		}
-		for _, zs := range z.Stores {
-			if zs.OwnerTeam != "" && zs.OwnerTeam != snap.TeamName && zs.StoreId != storeID {
-				rivalIDs[zs.StoreId] = true
-			}
-		}
-	}
-	if len(rivalIDs) == 0 {
-		return 0, false
-	}
-	sum, count := 0.0, 0
-	for _, st := range w.Stores {
-		if !rivalIDs[st.Id] || st.Pricing == nil {
-			continue
-		}
-		for _, pr := range st.Pricing {
-			if pr.ProductCategory == category && pr.QualityTier == tier && pr.Price > 0 && (maxValid <= 0 || float64(pr.Price) < maxValid) {
-				sum += float64(pr.Price)
-				count++
-			}
-		}
-	}
-	if count == 0 {
-		return 0, false
-	}
-	return sum / float64(count), true
 }
 
 // saveMemory stores this game's auction profiles once, when trading starts
@@ -1036,46 +473,4 @@ func adoptDemand(prior, cur, est float64, ok bool, p params.Params) float64 {
 		return cur
 	}
 	return cur + p.LearnRate*(est-cur)
-}
-
-// queueChunk: when every supplier is full we may queue one short contract per
-// supplier (a stuck one is cancelled after 2 ticks at a penalty, so keep it small).
-func queueChunk(full, queuedAlready bool, dur int) (int, bool) {
-	if !full {
-		return dur, true
-	}
-	if queuedAlready {
-		return 0, false
-	}
-	return min(dur, 3), true
-}
-
-// zoneStoreCounts maps zone name -> number of stores in it, from zones[].storeIds.
-// Zones without storeIds (older servers) are left out, so callers fall back to the estimate.
-func zoneStoreCounts(zones []client.WorldZone) map[string]int {
-	m := map[string]int{}
-	for _, z := range zones {
-		if z.StoreIds != nil {
-			m[z.Name] = len(z.StoreIds)
-		}
-	}
-	return m
-}
-
-// endgameDur: near the end, end at T+1 so the contract still delivers on tick T and is
-// refunded for the undelivered tick (gap 2), instead of expiring at T.
-func endgameDur(D int, T, t int64) int {
-	if rem := int(T - t + 1); D > rem {
-		return rem
-	}
-	return D
-}
-
-// taperBuffer shrinks the stock buffer linearly to 0 over the last D ticks: leftover stock
-// is scored at the cheapest supplier price, below what we paid (gap 2).
-func taperBuffer(buf float64, T, t int64, D int) float64 {
-	if D <= 0 {
-		return buf
-	}
-	return buf * math.Max(0, math.Min(1, float64(T-t-2)/float64(D)))
 }

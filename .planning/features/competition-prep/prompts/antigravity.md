@@ -1,0 +1,12 @@
+# Antigravity: test scale, league run 2, cross-review
+
+Branch: `feat/antigravity-tools`. You own `tools/`, `spicebot/scripts/`, `tools/maps/`.
+
+Read `AGENTS.md` fully first, then `.planning/competition-strategy-design.md` (Romanian, approved design). Work on your own branch from `spicebot-local`. Stay inside the files you own (AGENTS.md table). Hardcode nothing about the map: every number comes from live API data; new tunables go at the END of `Params` in `internal/params/params.go` with your prefix and a default that keeps current behaviour (feature off or identical). TDD: a test for every new pure function. Before each commit: `cd spicebot && go vet ./... && go test -race ./...`. Small commits, clear messages. Do not push unless your human says so. When done, write a short summary (what, flags added, tests, risks) at the end of your prompt file.
+
+## Tasks
+1. **Now: check one fact on the local server.** During the AUCTION phase, does `GET /leaderboard` (team key) return every team's `balance`? (Server code suggests yes.) Also: does `/game/state` show `auctionSettings.maxStoresPerTeam`? Write the answer in `.planning/competition-facts.md`.
+2. **A hand-made 40-store map** in `tools/maps/` (not a generator; that is postponed): several zones of different sizes, some stores in 2 zones, varied shelf capacity, suppliers with varied prices and capacity. Smoke-test it with one game.
+3. **20 seats:** make `run-local-game.sh`, `tournament.py` and `tune.py` work with 20 bots (the local server needs 20 player teams: create them via Team Management / admin API, keep keys out of git). Sparring mix: playbot-fixed, personas (shark, sniper, hoarder, warrior), naive, and copies of spicebot.
+4. **TONIGHT (Ancusi's PC, not before Ancusi says go): league run 2** on the 40-store map with 20 seats, comparing the new code (with each new flag on/off) against p2_r021 (`params/best.json`). Seed from night1 winners. PC must not sleep. Report like night1 (`analyze.py`).
+5. **Cross-review** Codex 1's and Codex 2's branches when they say done: read the diff against AGENTS.md rules (no hardcoding, tests, file ownership) and write findings at the end of this file.

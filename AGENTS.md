@@ -2,7 +2,7 @@
 
 Read this whole file before you change anything. Codex reads `AGENTS.md`; Gemini/Antigravity read `GEMINI.md`; Claude reads `CLAUDE.md`. The last two only point here, so keep everything shared in THIS file.
 
-SAP hackathon, team of 3 humans + several AI agents (2 Codex, 2 Gemini, Antigravity, Claude). We build **spicebot**, a Go bot for "The Spice Rush" game. About 24 h left (as of Sat 2026-12-05 11:30 Bucharest).
+SAP hackathon, team of 3 humans + AI agents: Claude, Codex 1, Codex 2, Antigravity. We build **spicebot**, a Go bot for "The Spice Rush" game. About 24 h left (as of Sat 2026-12-05 11:30 Bucharest).
 
 ## Competition facts (confirmed)
 - **20 teams, 40 outposts (stores)** per map. **Starting cash 100,000.**
@@ -21,17 +21,15 @@ SAP hackathon, team of 3 humans + several AI agents (2 Codex, 2 Gemini, Antigrav
 6. Every new behaviour goes behind a param/flag with a safe default, so `params/best.json` keeps working.
 
 ## Who touches what (avoid merge conflicts)
-| Area | Files / functions | Owner |
+Design to implement: `.planning/competition-strategy-design.md` (approved by Ancusi, Romanian). Your prompt: `.planning/features/competition-prep/prompts/<you>.md`.
+`internal/strategy/` is split by area: `auction.go`, `supply.go`, `pricing.go`; `spice.go` keeps setup and the `OnTick` loop only.
+| Worker | Owns | Design sections |
 |---|---|---|
-| Auction timing & bidding | `spice.go`: `auctionLoop`, `maybeBid`, `snipeWindow`, `storeFactor`; `internal/game/state.go` | Codex 1 |
-| Store valuation (how much to pay) | `spice.go`: `maxBid`, `maxBidFloat` | Codex 1 + strategy thread decides the rule |
-| Supply & contracts | `spice.go`: `OnTick` supply part, `cheapestFree`, `cheapest`, `offerPrice`, `queueChunk`, `endgameDur`, `taperBuffer` | Codex 2 |
-| Pricing | `spice.go`: `OnTick` price part, `priceMult`, `readZonePrice` | Codex 2 (only after supply is done) |
-| Test tools, maps, 20-team runs | `tools/`, `spicebot/scripts/` | Gemini 1 |
-| Sparring bots (realistic opponents) | `internal/params` personas, new files under `spicebot/internal/sparring/` | Gemini 2 |
-| Tuning runs | `tools/tune.py`, `tools/space.json`, `tools/results/` | Antigravity |
-| Review, merge, integration, docs | everything, `.planning/` | Claude |
-New params go at the end of the `Params` struct in `internal/params/params.go`, one line each, to keep merges easy.
+| Claude | `auction.go`, `internal/game/state.go`, `internal/learn/profiler.go`, `internal/learn/memory*.go`; review + merge | 1, 2, 3b (auction), 3c rival budgets, memory between games |
+| Codex 1 | `supply.go` (+ new `supply_*_test.go`) | 3 supplier loops, 3b supplier queue at tick 1, order splitting, items 3-4 |
+| Codex 2 | `pricing.go`, new `internal/learn/rivals.go` (+ tests) | 3 price loop, 3c level 2 (rival sheet: prices, suppliers), solo-zone pricing |
+| Antigravity | `tools/`, `spicebot/scripts/`, `tools/maps/` | 4: 40-store map, 20 seats, league run 2 TONIGHT; cross-review |
+Shared files, touch minimally: `spice.go` (OnTick wiring only), `internal/params/params.go` (append new fields at the END of `Params`, prefixed by area: `Auc*`, `Sup*`, `Prc*`; defaults = current behaviour), `internal/client/types.go` (append fields only).
 
 ## Priorities (current, from improvement list)
 1. Auction: event-driven bidding (wake on SSE auction events, not the 100 ms timer), avoid the 500 ms bid-cooldown dead zone, last shot just before the deadline.
