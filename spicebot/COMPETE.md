@@ -5,8 +5,8 @@ mid-game; compete.sh restarted it both times and it finished 3rd of 8 (two-phase
 
 ## Before game 1
 1. `git pull` on spicebot-local, then `cd spicebot && go test ./...`.
-2. `params/competition.json` is the file we play with. Right now it is a copy of
-   `best.json` (night 1 winner). After league run 2, Claude replaces it with the winner.
+2. `params/competition.json` is the file we play with. Now = `two-phase-fix.json`
+   (won league2-cmp). After tonight's league, Claude replaces it with the winner.
 3. Use a **new, empty memory folder** for the competition. Never reuse a memory file
    from local tests: prices from 8-team test games are far too low and would cap our bids.
 4. PC on power, sleep off, stable network.
