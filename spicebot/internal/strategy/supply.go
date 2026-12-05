@@ -21,12 +21,14 @@ const (
 )
 
 type supplyTick struct {
-	cash      float64
-	ordered   map[int64]int
-	queuedAt  map[int64]bool
-	rushing   map[int64]bool
-	cancelled map[int64]bool
-	slots     int
+	cash       float64
+	budget     float64 // SupTickBudget: what is left of this tick's stock budget
+	storesLeft int     // SupTickBudget: stores not yet ordered for this tick
+	ordered    map[int64]int
+	queuedAt   map[int64]bool
+	rushing    map[int64]bool
+	cancelled  map[int64]bool
+	slots      int
 }
 
 // orderStock submits this tick's supplier contracts for one store.
@@ -46,6 +48,11 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 		return
 	}
 	p := s.cfg.P
+	storeBudget := math.Inf(1)
+	if p.SupTickBudget {
+		storeBudget = tickAllowance(supply.budget, supply.storesLeft)
+		supply.storesLeft--
+	}
 	room := int64(k.st.ShelfCapacity)
 	if p.SupProtectShelf {
 		room = deliveryHeadroom(k, s.pending, supply.cancelled)
@@ -102,6 +109,9 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 			d = min(d, int(room/int64(qty))+1)
 		}
 		budget := supply.cash * p.CashForStock
+		if p.SupTickBudget {
+			budget = math.Min(storeBudget, supply.budget)
+		}
 		if cost := float64(price) * float64(qty) * float64(d); cost > budget {
 			d = int(budget / (float64(price) * float64(qty)))
 			if d < 3 {
@@ -127,7 +137,10 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 			supply.queuedAt[sp.Id] = true // one deliberately queued contract per supplier
 		}
 		s.pending = append(s.pending, sub{store: k.st.StoreId, qty: qty, dur: d, tick: k.t})
-		supply.cash -= float64(price) * float64(qty) * float64(d)
+		cost := float64(price) * float64(qty) * float64(d)
+		supply.cash -= cost
+		supply.budget -= cost
+		storeBudget -= cost
 		room -= int64(qty) * int64(d-1)
 		s.supplySubmitted++
 		need -= qty
@@ -279,4 +292,37 @@ func taperBuffer(buf float64, T, t int64, D int) float64 {
 		return buf
 	}
 	return buf * math.Max(0, math.Min(1, float64(T-t-2)/float64(D)))
+}
+
+// tickAllowance splits what is left of the tick's stock budget evenly over the stores
+// still to order; a store that spends less leaves more for the next one.
+func tickAllowance(left float64, storesLeft int) float64 {
+	if left <= 0 {
+		return 0
+	}
+	if storesLeft <= 1 {
+		return left
+	}
+	return left / float64(storesLeft)
+}
+
+// overflowVictim picks the ACTIVE contract of a store with the most ticks still to
+// deliver, when the shelf is at least frac full: deliveries over the shelf are thrown
+// away by the server, already paid for, while a cancel refunds part of the rest.
+func overflowVictim(cs []client.ContractState, store int64, inv, shelf int, frac float64, t int64, skip map[int64]bool) (int64, bool) {
+	if frac <= 0 || shelf <= 0 || float64(inv) < frac*float64(shelf) {
+		return 0, false
+	}
+	var best int64
+	bestLeft := int64(2) // keep contracts about to end anyway
+	found := false
+	for _, c := range cs {
+		if c.StoreId != store || c.Status != "ACTIVE" || skip[c.ContractId] {
+			continue
+		}
+		if left := c.EndTick - t; left > bestLeft {
+			best, bestLeft, found = c.ContractId, left, true
+		}
+	}
+	return best, found
 }

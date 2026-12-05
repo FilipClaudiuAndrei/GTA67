@@ -80,6 +80,8 @@ type Params struct {
 	SupRushPremium     float64 // maximum fraction over list to offer when supply is contested
 	SupQuietDuration   float64 // fraction of the allowed duration to use without a rush; zero disables
 	SupProtectShelf    bool    // reserve space for deliveries even if sales stop
+	SupTickBudget      bool    // one stock budget per tick (cash*CashForStock), shared across stores
+	SupOverflowCancel  float64 // shelf fill ratio at which we cancel the longest active contract of that store (0 = off)
 
 	// Pricing (Ana)
 	PrcDamped          bool
@@ -169,6 +171,7 @@ func clampLoadedParams(path string, p *Params) {
 	clampF("SupRushThreshold", &p.SupRushThreshold, 0, 1, def.SupRushThreshold)
 	clampF("SupRushPremium", &p.SupRushPremium, 0, 1, def.SupRushPremium)
 	clampF("SupQuietDuration", &p.SupQuietDuration, 0, 1, def.SupQuietDuration)
+	clampF("SupOverflowCancel", &p.SupOverflowCancel, 0, 1, def.SupOverflowCancel)
 
 	// Auction bidding
 	clampF("BidStep", &p.BidStep, 0.01, 1.0, def.BidStep)

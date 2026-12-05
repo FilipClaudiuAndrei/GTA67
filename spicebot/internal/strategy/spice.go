@@ -305,6 +305,18 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 			cancelled[c.ContractId] = true // stuck in the queue: take 80% back
 		}
 	}
+	if s.cfg.P.SupOverflowCancel > 0 {
+		for _, st := range snap.MyStores {
+			inv := 0
+			for _, it := range st.Inventory {
+				inv += it.Quantity
+			}
+			if id, ok := overflowVictim(snap.Contracts, st.StoreId, inv, st.ShelfCapacity, s.cfg.P.SupOverflowCancel, t, cancelled); ok {
+				cancelled[id] = true
+				slog.Info("contracts: overflow cancel", "store", st.StoreName, "contract", id, "inv", inv, "shelf", st.ShelfCapacity)
+			}
+		}
+	}
 	for id := range cancelled {
 		if err := s.client.CancelContract(ctx, id); err != nil {
 			slog.Warn("contracts: cancel failed", "id", id, "err", err)
@@ -327,7 +339,8 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 		}
 	}
 	supply := supplyTick{
-		cash: float64(bal), ordered: map[int64]int{}, queuedAt: queuedAt,
+		cash: float64(bal), budget: float64(bal) * s.cfg.P.CashForStock, storesLeft: len(snap.MyStores),
+		ordered: map[int64]int{}, queuedAt: queuedAt,
 		rushing: rushing, cancelled: cancelled,
 		slots: contractSlots(s.cfg.P.SupContractBudget, s.supplySubmitted, live, T-t),
 	}
