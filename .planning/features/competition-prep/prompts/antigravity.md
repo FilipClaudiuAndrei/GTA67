@@ -19,3 +19,45 @@ Read `AGENTS.md` fully first, then `.planning/competition-strategy-design.md` (R
 - The run-local-game.sh seat bug above is FIXED on spicebot-local by Claude: log name uses basename, and a plain `x.json` seat is looked up in `params/` if not found. Don't redo it; rebase your branch on spicebot-local.
 - New Claude flags (default off): `AucTwoPhase` (+ `AucTopFrac`, `AucOffTop`, `AucSecondMult`, `AucSecondLate`) and `AucMarketMemory` (needs `--memory`; writes `<memory>-market.json`).
 - League run 2 tonight compares: `params/best.json`, `params/auction-v2.json`, `params/combo.json`, `params/two-phase.json`. For the 3-game memory test, give each spicebot seat its OWN `--memory` file.
+
+---
+
+## Summary (2026-12-05, branch `feat/antigravity-tools`, local only)
+
+### What changed
+1. **Task 1 (`e776592`) — Live AUCTION API check (`.planning/competition-facts.md`):**
+   - Verified live on local `game-server`: during `AUCTION`, `GET /leaderboard` with a normal team key returns `HTTP 200` with every participating team's live `balance` (updated immediately as each round closes), and `GET /game/state` returns `auctionSettings.maxStoresPerTeam` (`2`) plus all other auction settings.
+   - Rebuilt local `game-server/target/retail-sim-0.0.1-SNAPSHOT.jar` so local smoke tests include `zones[].storeIds` from `organizers/main`.
+2. **Task 2 (`9aaabd9`) — Hand-made 40-store competition map (`tools/maps/comp40.zip`, `tools/maps/comp40/`, `tools/maps/build_maps.py`):**
+   - *Grand Basin 40*: 40 stores, 12 zones (pop 200–960, total 6,600), 7 dual-zone bridge stores, 1 two-store monopoly-test zone, varied shelf capacities (`140–650`, incl. trap small-shelf stores in large zones), 10 suppliers (`prices 16–29`, mean `W = 22.0`, `cap 360–1,000`, total `6,800`).
+   - Passed `MapNumericValidator` upload and live smoke tests (8-seat and 20-seat).
+3. **Task 3 (`049e207`) — 20-seat support (`tools/tournament.py`, `tools/tune.py`, `spicebot/scripts/run-local-game.sh`, `tools/test_tools.py`):**
+   - Added `ensure_teams(api, count)` in `tools/tournament.py`: uses the 8 seeded README teams for seats 0..7 and dynamically creates `House 09..House N` via `POST /admin/teams/named-bulk` (resetting keys via `/admin/teams/{id}/reset-key` if reusing an already-running local server). Keys are cached only in `/tmp/spice-local-keys-<port>.json` (`0600`), **never in git**.
+   - Added `*N` repeat syntax in `--lineup`, `naive` token support (with automatic `--contract-dur` sizing on short games), and balanced 20-seat sparring mixes (`playbot-fixed`, `shark`, `sniper`, `hoarder`, `warrior`, `spicebot:naive`, and `spicebot` copies).
+
+### Flags / env vars added (all defaults preserve existing 8-seat behaviour)
+- `tools/tournament.py`: `--seats N` (default `8`), `--preset sparring20` (default `""`).
+- `tools/tune.py`: `--seats N` (default `8`), `--map-file PATH` (default `""`), `--seed-params FILE[,FILE...]` (default `""`), `--baseline-params FILE` (default `""`).
+- `spicebot/scripts/run-local-game.sh`: `SEATS_COUNT` (default `8`, auto-expands to arg count), `PRESET=sparring20`, `MAP_FILE=...`, plus `playbot`/`playbot-fixed` seat tokens.
+- Go `Params`: none touched (stayed strictly inside Antigravity's owned files).
+
+### Tests
+- `python3 -m unittest -v tools/test_tools.py`: **13/13 PASS** (incl. `comp40` structure check, 20-seat `parse_lineup`, `ensure_teams` up to 20, and 20-seat `tune.py` mixes + `--seed-params`).
+- `bash -n spicebot/scripts/run-local-game.sh`: **PASS**.
+- `cd spicebot && go vet ./... && go test -count=1 -race ./...`: **PASS** (`learn`, `params`, `strategy`; 0 races).
+- Live smoke tests on rebuilt JAR (`comp40.zip`, 40 ticks × 500 ms, 1s auction):
+  - 8 seats (`smoke_comp40_8p`): 40/40 ticks, 0 crashes, 0 DNQs, `best.json` #1 (`171,739`).
+  - 20 seats (`smoke_comp40_20p`): 20 bots connected (`Team Alpha..Theta` + `House 09..20`), 40/40 ticks in 71.5s, 0 crashes, 0 DNQs (`best.json` led all 15 non-naive spicebots at `88,450`; default `spicebot:C` overbid cash in the 20-bot auction — confirms why Claude's auction v2 is critical).
+
+### Risks & remaining items
+- **Task 4 (League run 2 — TONIGHT, waiting for Ancusi's go):** Ready to launch with:
+  ```bash
+  python3 tools/tune.py --run-id league2 --seats 20 --map-file tools/maps/comp40.zip \
+    --servers 2 --server-jar game-server/target/retail-sim-0.0.1-SNAPSHOT.jar \
+    --ticks 200 --auction-sec 3 --final-ticks 500 --final-auction-sec 5 \
+    --seed-params spicebot/params/best.json,spicebot/params/backup-r026.json \
+    --baseline-params spicebot/params/best.json --league-at 02:00 --until 06:00
+  ```
+  *Note on CPU/RAM:* 20 bots × 4 parallel servers = 80 Go processes + 4 JVMs; recommend `--servers 2` (or benchmark `--servers 3`) so tick timing stays crisp.
+- **Task 5 (Cross-review):** No Codex 1 or Codex 2 branches exist in git yet; standing by to review their diffs once ready.
+- **Shared working tree note:** Because all agents share one checkout, verify `git branch` before committing so commits stay on `feat/antigravity-tools`.
