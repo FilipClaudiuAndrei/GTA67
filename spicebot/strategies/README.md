@@ -12,6 +12,25 @@ params JSON file in `params/`, so strategies can be mixed and compared.
 | adaptive pricing | Ana | pricing.go, learn/rivals.go | Prc* | (only in combo.json for now) |
 | everything together | all | all | Auc* Sup* Prc* | params/combo.json |
 
+## Rules for teammates (Claudiu / Codex, Ana / Codex)
+
+Read this before you change anything.
+
+1. **Start from a fresh branch** off the latest spicebot-local:
+   `git fetch origin && git checkout -b <you>-strategies origin/spicebot-local`.
+   Do NOT reuse old branches (`clod`, `integration/clod-strategie`): they delete
+   CLAUDE.md / GEMINI.md.
+2. **Only add or change these files:**
+   - `spicebot/strategies/<name>.md` (new strategy descriptions)
+   - `spicebot/params/<name>.json` (new params files, existing flags only)
+   - Claudiu only: `spicebot/internal/strategy/supply.go` and `supply_*_test.go`
+3. **Do not touch** anything else: `auction.go`, `pricing.go`, `spice.go`,
+   `params.go`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, scripts, other people's
+   params files. If a new flag is needed, ask Ancusi; Claude adds it to `params.go`.
+4. Before pushing: `cd spicebot && go vet ./... && go test ./...` must pass.
+5. Push only your own branch, then open a PR into `spicebot-local`. Never push
+   directly to `spicebot-local`. Claude reviews and Ancusi merges.
+
 ## How to format the files
 
 ### 1. Params file: `params/<name>.json`
@@ -51,7 +70,7 @@ See [clod-supply.md](clod-supply.md) for an example.
 
 ### Adding a new strategy
 
-1. Code behind a new flag in `params.go` (default = off, old behaviour unchanged) + a test.
+1. Code behind a new flag in `params.go` (default = off, old behaviour unchanged) + a test. Teammates: ask first (rule 3 above).
 2. `params/<name>.json` with the flag on.
 3. `strategies/<name>.md` as above, and a row in the table at the top of this file.
 4. `go test ./...` passes, then commit on your branch and open a PR into spicebot-local.

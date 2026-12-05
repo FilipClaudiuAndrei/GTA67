@@ -21,7 +21,7 @@ SAP hackathon, team of 3 humans + AI agents: Claude, Codex 1, Codex 2, Antigravi
 6. Every new behaviour goes behind a param/flag with a safe default, so `params/best.json` keeps working.
 
 ## Who touches what (avoid merge conflicts)
-**Update 2026-12-05 14:20:** Codex 1 (Claudiu) and Codex 2 (Ana) are DONE (merged into spicebot-local). From now on only **Claude** and **Antigravity** work on the bot. Claudiu/Ana: do not push old branches onto spicebot-local; start any new work from a fresh branch off `origin/spicebot-local`.
+**Update 2026-12-05 14:20:** Codex 1 (Claudiu) and Codex 2 (Ana) are DONE (merged into spicebot-local). From now on only **Claude** and **Antigravity** work on the bot. Claudiu/Ana: do not push old branches onto spicebot-local; start any new work from a fresh branch off `origin/spicebot-local`. Teammates may only add `spicebot/strategies/*.md` and `spicebot/params/*.json` (Claudiu also `supply.go` + `supply_*_test.go`); full rules in `spicebot/strategies/README.md`.
 Design to implement: `.planning/competition-strategy-design.md` (approved by Ancusi, Romanian). Your prompt: `.planning/features/competition-prep/prompts/<you>.md`.
 `internal/strategy/` is split by area: `auction.go`, `supply.go`, `pricing.go`; `spice.go` keeps setup and the `OnTick` loop only.
 | Worker | Owns | Design sections |
