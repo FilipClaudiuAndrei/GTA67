@@ -9,6 +9,7 @@ import (
 
 	"github.com/hackathon/playbot/internal/client"
 	"github.com/hackathon/playbot/internal/game"
+	"github.com/hackathon/playbot/internal/learn"
 	"github.com/hackathon/playbot/internal/params"
 )
 
@@ -28,11 +29,7 @@ type storeTick struct {
 
 // priceStore sets this tick's shelf price and returns the forecast demand at that price.
 func (s *SpiceStrategy) priceStore(ctx context.Context, k storeTick, sups []client.Supplier) float64 {
-	p := k.e.pStar
-	if s.cfg.Style == "C" && k.shared {
-		p = k.e.pStar * (1 - s.cfg.P.Undercut)
-	}
-	p = s.readZonePrice(k.snap, k.st, p, k.e.cEff, k.e.R, k.inv > 0, k.shared)
+	p := s.competitivePrice(k)
 	if s.cfg.P.PriceAtCost {
 		p = k.e.cEff * 1.02 // sparring warrior
 	}
@@ -57,6 +54,55 @@ func (s *SpiceStrategy) priceStore(ctx context.Context, k storeTick, sups []clie
 	}
 	s.setPrice(ctx, k.st.StoreId, price, sups[0])
 	return forecast
+}
+
+func (s *SpiceStrategy) competitivePrice(k storeTick) float64 {
+	p := k.e.pStar
+	if s.cfg.Style == "C" && k.shared {
+		p = k.e.pStar * (1 - s.cfg.P.Undercut)
+	}
+	options := s.cfg.P
+	remaining := 1.0
+	if k.T > 1 {
+		remaining = math.Max(0, math.Min(1, float64(k.T-k.t)/float64(k.T-1)))
+	}
+	var waiting map[string]bool
+	if options.PrcRivalSheet {
+		waiting = map[string]bool{}
+		for team, r := range s.rivals.Teams {
+			if r.PriceAggressive && r.StockoutLikely {
+				waiting[team] = true
+			}
+		}
+	}
+	weight := 1.0
+	if options.PrcScaleUndercut || options.PrcSolo || len(waiting) > 0 {
+		share, known := sharedDemandShare(k.snap, k.st.StoreId, waiting)
+		if known && share == 0 {
+			weight = 0
+		}
+		if options.PrcScaleUndercut && s.cfg.Style == "C" {
+			if known {
+				weight = share
+			}
+			weight *= remaining
+		}
+	}
+	if weight == 0 {
+		p = k.e.pStar
+		s.mult[k.st.StoreId] = 1
+		s.prevRating[k.st.StoreId] = k.st.Rating
+	} else {
+		priceSignal := k.inv > 0
+		if options.PrcDamped && remaining <= options.PrcLateFraction && k.st.Rating < s.prevRating[k.st.StoreId] {
+			priceSignal = false
+		}
+		p = s.readZonePrice(k.snap, k.st, p, k.e.cEff, k.e.R, priceSignal, k.shared)
+		if weight < 1 {
+			p = k.e.pStar + (p-k.e.pStar)*weight
+		}
+	}
+	return p
 }
 
 func (s *SpiceStrategy) setPrice(ctx context.Context, storeId, price int64, sp client.Supplier) {
@@ -88,6 +134,12 @@ func priceMult(m, prevRating, rating float64, inStock, shared bool, p params.Par
 	if !inStock {
 		return m // a stockout explains a drop
 	}
+	if p.PrcDamped {
+		if math.Abs(rating-prevRating) <= prevRating*p.PrcNoiseRatio || (rating < prevRating && rating >= 5*p.PrcHighRatingRatio) {
+			return m
+		}
+		p.PriceStep *= p.PrcStepScale
+	}
 	if rating == prevRating { // clamped at max (or no price signal): drift back towards 1
 		return math.Min(1, m*(1+p.PriceStep/2))
 	}
@@ -103,7 +155,7 @@ func priceMult(m, prevRating, rating float64, inStock, shared bool, p params.Par
 // is ON, falling back identically to the rating-inferred priceMult reader when absent.
 func (s *SpiceStrategy) readZonePrice(snap game.Snapshot, st client.StoreState, baseP, cEff, maxValid float64, inStock, shared bool) float64 {
 	if shared {
-		if rivalAvg, ok := rivalZoneAvgPrice(s.getWorld(), snap, st.StoreId, s.category, s.tier, maxValid); ok {
+		if rivalAvg, ok := rivalZoneAvgPrice(s.getWorld(), snap, st.StoreId, s.category, s.tier, maxValid, s.rivals.Teams); ok {
 			s.prevRating[st.StoreId] = st.Rating
 			target := rivalAvg * (1 - s.cfg.P.Undercut)
 			if target < baseP {
@@ -126,6 +178,39 @@ func (s *SpiceStrategy) readZonePrice(snap game.Snapshot, st client.StoreState, 
 	return baseP
 }
 
+// sharedDemandShare weights each zone by the customers this store attracts.
+func sharedDemandShare(snap game.Snapshot, id int64, waiting map[string]bool) (float64, bool) {
+	var total, competitive float64
+	for _, zone := range snap.Zones {
+		var own, sum float64
+		rival := false
+		for _, store := range zone.Stores {
+			if store.OwnerTeam == "" {
+				continue
+			}
+			sum += store.Rating
+			if store.StoreId == id {
+				own = store.Rating
+			}
+			if store.OwnerTeam != snap.TeamName && !waiting[store.OwnerTeam] {
+				rival = true
+			}
+		}
+		if sum <= 0 || own <= 0 {
+			continue
+		}
+		customers := float64(zone.Population) * own / sum
+		total += customers
+		if rival {
+			competitive += customers
+		}
+	}
+	if total == 0 {
+		return 0, false
+	}
+	return competitive / total, true
+}
+
 // hasRivalPricing reports whether GET /game/state returned non-null pricing for any rival store.
 func hasRivalPricing(w *client.WorldState, myTeam string) bool {
 	if w == nil {
@@ -141,7 +226,7 @@ func hasRivalPricing(w *client.WorldState, myTeam string) bool {
 
 // rivalZoneAvgPrice returns the mean valid rival shelf price across zones shared with storeID.
 // Returns (0, false) when rival prices are hidden (null) or no valid rival price (< maxValid) exists.
-func rivalZoneAvgPrice(w *client.WorldState, snap game.Snapshot, storeID int64, category, tier string, maxValid float64) (float64, bool) {
+func rivalZoneAvgPrice(w *client.WorldState, snap game.Snapshot, storeID int64, category, tier string, maxValid float64, sheets ...map[string]learn.RivalSignals) (float64, bool) {
 	if w == nil {
 		return 0, false
 	}
@@ -159,6 +244,12 @@ func rivalZoneAvgPrice(w *client.WorldState, snap game.Snapshot, storeID int64, 
 		}
 		for _, zs := range z.Stores {
 			if zs.OwnerTeam != "" && zs.OwnerTeam != snap.TeamName && zs.StoreId != storeID {
+				if len(sheets) > 0 {
+					r := sheets[0][zs.OwnerTeam]
+					if r.PriceAggressive && r.StockoutLikely {
+						continue
+					}
+				}
 				rivalIDs[zs.StoreId] = true
 			}
 		}

@@ -21,3 +21,15 @@ git checkout -b feat/codex2-pricing origin/spicebot-local   # or, if the branch 
 git push -u origin feat/codex2-pricing
 ```
 Then open a pull request from `feat/codex2-pricing` into `spicebot-local` on GitHub. Claude reviews it before merge.
+## Implementation handoff
+
+The Codex 2 feature branch adds four independent, default-off JSON settings.
+
+- `PrcDamped` ignores small relative rating moves, reduces the response step, and suppresses further inferred cuts at high ratings or near the end. Tune with `PrcNoiseRatio`, `PrcStepScale`, `PrcHighRatingRatio`, and `PrcLateFraction`.
+- `PrcScaleUndercut` scales style C's competitive discount by its share of customers in contested zones and the remaining fraction of the game.
+- `PrcSolo` uses the profit-price target when zone data confirms there is no rival. Shelf availability, rationing, and final clearance still determine the submitted price.
+- `PrcRivalSheet` observes public ratings, leaderboard totals and supplier occupancy each tick. Pricing can wait out a previously aggressive rival showing a likely stockout. The JSON-ready `learn.RivalSheet.Teams` is available for the memory integration.
+
+Rating changes mix pricing and fulfillment effects. Flat team-wide revenue can miss a stockout in one of several stores. Capacity changes are market-wide and do not identify a buyer. Signals are short-lived and require consecutive observations. Performance against competition bots still needs league testing.
+
+Verification: go test ./..., go vet ./..., and go test -race ./... passed on Windows. The race run used a temporary LLVM-MinGW compiler.

@@ -57,16 +57,33 @@ type Params struct {
 	LearnRate       float64 // how fast an estimate replaces the current value (0..1)
 
 	// Auction v2 (2026-12-05 design). Defaults keep the original behaviour.
-	AucPollMs      int64   // auction loop period in ms (0 = 100)
-	AucTiming      bool    // RTT-aware final shot; skip bids whose cooldown would block it
-	AucFinalMs     int64   // final shot when msLeft <= max(AucFinalMs, 2*RTT) (AucTiming)
-	AucShrink      float64 // pull the relative store score toward 1: rel = 1 + AucShrink*(rel-1) (1 = off)
-	AucDNQFrac     float64 // no store after this fraction of rounds: raise the cap (0 = off)
-	AucDNQRamp     float64 // extra cap multiplier reached when all rounds are gone (AucDNQFrac)
-	AucMarket      bool    // cap bids at what rivals paid so far for similar stores (contrarian)
-	AucMarketMult  float64 // cap = AucMarketMult * market price per unit of relative score * rel
-	AucMarketMin   int     // closed rounds with a price needed before the market cap applies
-	AucRivalBudget bool    // never bid more than richest rival that can still win + 1 (GET /leaderboard)
+	AucPollMs          int64   // auction loop period in ms (0 = 100)
+	AucTiming          bool    // RTT-aware final shot; skip bids whose cooldown would block it
+	AucFinalMs         int64   // final shot when msLeft <= max(AucFinalMs, 2*RTT) (AucTiming)
+	AucShrink          float64 // pull the relative store score toward 1: rel = 1 + AucShrink*(rel-1) (1 = off)
+	AucDNQFrac         float64 // no store after this fraction of rounds: raise the cap (0 = off)
+	AucDNQRamp         float64 // extra cap multiplier reached when all rounds are gone (AucDNQFrac)
+	AucMarket          bool    // cap bids at what rivals paid so far for similar stores (contrarian)
+	AucMarketMult      float64 // cap = AucMarketMult * market price per unit of relative score * rel
+	AucMarketMin       int     // closed rounds with a price needed before the market cap applies
+	AucRivalBudget     bool    // never bid more than richest rival that can still win + 1 (GET /leaderboard)
+	SupCreditCancelled bool
+	SupSplitOrders     bool
+	SupContractBudget  float64 // fraction of documented contract limits to use; zero disables
+	SupRushThreshold   float64 // increase in supplier utilization that signals a rush; zero disables
+	SupRushPremium     float64 // maximum fraction over list to offer when supply is contested
+	SupQuietDuration   float64 // fraction of the allowed duration to use without a rush; zero disables
+	SupProtectShelf    bool    // reserve space for deliveries even if sales stop
+
+	// Pricing (Ana)
+	PrcDamped          bool
+	PrcScaleUndercut   bool
+	PrcSolo            bool
+	PrcRivalSheet      bool
+	PrcNoiseRatio      float64 // minimum relative rating movement
+	PrcStepScale       float64
+	PrcHighRatingRatio float64 // fraction of maximum rating
+	PrcLateFraction    float64 // remaining fraction at which downward reactions stop
 }
 
 // Default returns the original spicebot constants.
@@ -79,6 +96,7 @@ func Default() Params {
 		BEarly: 0.4, BLateFrac: 0.5, BSolo: 1.3, CMin: 0.4, CMax: 1.3,
 		Undercut: 0.05, TargetBuffer: 0.5, TargetSmoothing: 3, MinOrderFrac: 0.05,
 		CashForStock: 0.6, InitDuration: 5, EndgameTicks: 3, ChunkQty: 50, CancelAndRoll: true,
+		PrcNoiseRatio: .005, PrcStepScale: .5, PrcHighRatingRatio: .9, PrcLateFraction: .1,
 		PriceStep: 0.03, MinPriceMult: 0.3, MinMargin: 0.05, LearnDemand: true, LearnRate: 0.2,
 		AucFinalMs: 250, AucShrink: 1, AucDNQRamp: 1, AucMarketMult: 1.3, AucMarketMin: 3,
 	}
@@ -139,6 +157,12 @@ func clampLoadedParams(path string, p *Params) {
 		}
 	}
 
+	// Supply strategy
+	clampF("SupContractBudget", &p.SupContractBudget, 0, 1, def.SupContractBudget)
+	clampF("SupRushThreshold", &p.SupRushThreshold, 0, 1, def.SupRushThreshold)
+	clampF("SupRushPremium", &p.SupRushPremium, 0, 1, def.SupRushPremium)
+	clampF("SupQuietDuration", &p.SupQuietDuration, 0, 1, def.SupQuietDuration)
+
 	// Auction bidding
 	clampF("BidStep", &p.BidStep, 0.01, 1.0, def.BidStep)
 	clampF("LastShotJump", &p.LastShotJump, 0.0, 2.0, def.LastShotJump)
@@ -189,6 +213,10 @@ func clampLoadedParams(path string, p *Params) {
 		p.PriceAtCost = false
 		slog.Warn("params: clamped PriceAtCost to false (reserved for --persona warrior)", "file", path)
 	}
+	clampF("PrcNoiseRatio", &p.PrcNoiseRatio, 0, 1, def.PrcNoiseRatio)
+	clampF("PrcStepScale", &p.PrcStepScale, 0, 1, def.PrcStepScale)
+	clampF("PrcHighRatingRatio", &p.PrcHighRatingRatio, 0, 1, def.PrcHighRatingRatio)
+	clampF("PrcLateFraction", &p.PrcLateFraction, 0, 1, def.PrcLateFraction)
 	clampF("PriceStep", &p.PriceStep, 0.0, 0.25, def.PriceStep)
 	clampF("MinPriceMult", &p.MinPriceMult, 0.10, 1.0, def.MinPriceMult)
 	clampF("MinMargin", &p.MinMargin, 0.01, 2.0, def.MinMargin)

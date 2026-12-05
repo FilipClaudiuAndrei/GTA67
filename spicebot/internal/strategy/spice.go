@@ -71,8 +71,11 @@ type SpiceStrategy struct {
 	priorK             float64
 	mem                map[string]learn.TeamProfile // profiles from earlier games
 	memSaved           bool
+	rivals             learn.RivalSheet
 	rivalVisChecked    bool
 	rivalPricesVisible bool
+	supplyPrevious     map[int64]int
+	supplySubmitted    int
 }
 
 // NewSpice creates the strategy.
@@ -223,8 +226,30 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 		return
 	}
 	sups, err := s.client.GetSuppliers(ctx) // live usedCapacity
-	if err != nil || len(sups) == 0 {
+	freshSuppliers := err == nil && len(sups) != 0
+	observedSuppliers := sups
+	if err != nil {
+		observedSuppliers = nil
+	}
+	if !freshSuppliers {
 		sups = snap.Suppliers
+	}
+	if len(sups) == 0 {
+		return
+	}
+	rushing, observed := supplierRush(sups, s.supplyPrevious, s.cfg.P.SupRushThreshold)
+	if freshSuppliers {
+		s.supplyPrevious = observed
+	}
+	if s.cfg.P.SupRushThreshold > 0 {
+		for _, c := range snap.Contracts {
+			if c.Status == "QUEUED" {
+				rushing[c.SupplierId] = true
+			}
+		}
+	}
+	if s.cfg.P.PrcRivalSheet {
+		s.rivals.Observe(snap.Tick, snap.TeamName, snap.Zones, snap.Leaderboard, observedSuppliers)
 	}
 	s.category, s.tier = sups[0].ProductCategory, sups[0].QualityTier
 	if s.maxDur == 0 {
@@ -262,7 +287,7 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 	for _, c := range snap.Contracts {
 		submitted := c.EndTick - int64(c.DurationTicks)
 		switch {
-		case c.Status == "ACTIVE" && s.cfg.P.CancelAndRoll && c.DurationTicks >= 3 && t == c.EndTick-1 && c.EndTick <= T:
+		case c.Status == "ACTIVE" && !rushing[c.SupplierId] && s.cfg.P.CancelAndRoll && c.DurationTicks >= 3 && t == c.EndTick-1 && c.EndTick <= T:
 			cancelled[c.ContractId] = true // doc 2.1 cancel-and-roll
 		case c.Status == "QUEUED" && t >= submitted+2 && c.EndTick-t > 2:
 			cancelled[c.ContractId] = true // stuck in the queue: take 80% back
@@ -274,16 +299,26 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 			delete(cancelled, id)
 		}
 	}
+	if freshSuppliers && s.cfg.P.SupCreditCancelled {
+		sups = releasedCapacity(sups, snap.Contracts, cancelled)
+	}
 
 	s.pending = unseen(s.pending, snap.Contracts, t)
-	ordered := map[int64]int{}   // supplierId -> units ordered this tick
 	queuedAt := map[int64]bool{} // suppliers where one of our contracts is stuck QUEUED (a hoarder or a rush)
+	live := len(s.pending)
 	for _, c := range snap.Contracts {
+		if !cancelled[c.ContractId] && (c.Status == "ACTIVE" || c.Status == "QUEUED") {
+			live++
+		}
 		if c.Status == "QUEUED" && !cancelled[c.ContractId] {
 			queuedAt[c.SupplierId] = true
 		}
 	}
-	cash := float64(bal)
+	supply := supplyTick{
+		cash: float64(bal), ordered: map[int64]int{}, queuedAt: queuedAt,
+		rushing: rushing, cancelled: cancelled,
+		slots: contractSlots(s.cfg.P.SupContractBudget, s.supplySubmitted, live, T-t),
+	}
 	for _, st := range snap.MyStores {
 		cust, shared := s.customers(snap, st)
 		maxDemand := cust * s.cfg.DemandPerCust
@@ -299,7 +334,7 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 				continue
 			}
 			lastDelivery := c.EndTick
-			if s.cfg.P.CancelAndRoll && c.DurationTicks >= 3 && c.EndTick <= T {
+			if !rushing[c.SupplierId] && s.cfg.P.CancelAndRoll && c.DurationTicks >= 3 && c.EndTick <= T {
 				lastDelivery = c.EndTick - 1
 			}
 			if c.Status == "ACTIVE" && lastDelivery >= t+1 {
@@ -323,7 +358,7 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 
 		k := storeTick{snap: snap, st: st, e: e, T: T, t: t, inv: inv, del1: del1, del2: del2, avail: avail, maxDemand: maxDemand, shared: shared}
 		forecast := s.priceStore(ctx, k, sups)
-		s.orderStock(ctx, k, forecast, sups, ordered, queuedAt, &cash)
+		s.orderStock(ctx, k, forecast, sups, &supply, s.client.SubmitContract)
 	}
 }
 

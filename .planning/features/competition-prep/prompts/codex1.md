@@ -22,3 +22,9 @@ git checkout -b feat/codex1-supply origin/spicebot-local   # or, if the branch e
 git push -u origin feat/codex1-supply
 ```
 Then open a pull request from `feat/codex1-supply` into `spicebot-local` on GitHub. Claude reviews it before merge.
+## Codex 1 implementation
+
+- `SupCreditCancelled` credits capacity released by confirmed cancellations against a fresh supplier snapshot. `SupSplitOrders` takes partial capacity in price order. `SupContractBudget` bundles orders and paces submissions using a fraction of the server's documented total and live limits.
+- `SupRushThreshold` detects a rise in supplier utilization and treats our queued contracts as continued pressure. `SupRushPremium` caps the increase above list, with a second cap based on the store's selling price. `SupQuietDuration` uses a fraction of the available duration in quiet periods. `SupProtectShelf` reserves space for outstanding deliveries even if sales stop.
+- All options default to off. The auction can call `stockReserve` with its first-contract duration and safety multiplier. The auction still owns bid valuation and when to apply the reserve.
+- Supply coverage includes cancellation credit, a split across two suppliers, the rush and margin caps, contract pacing, the shelf reservation, and the stock reserve. The contract total is tracked in the bot process. The server still enforces the real limit after a restart or if its configuration differs.
