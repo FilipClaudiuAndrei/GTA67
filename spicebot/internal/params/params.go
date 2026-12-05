@@ -67,6 +67,15 @@ type Params struct {
 	AucMarketMult  float64 // cap = AucMarketMult * market price per unit of relative score * rel
 	AucMarketMin   int     // closed rounds with a price needed before the market cap applies
 	AucRivalBudget bool    // never bid more than richest rival that can still win + 1 (GET /leaderboard)
+
+	// Supply strategy. Defaults keep the original behaviour.
+	SupCreditCancelled bool
+	SupSplitOrders     bool
+	SupContractBudget  float64 // fraction of documented contract limits to use; zero disables
+	SupRushThreshold   float64 // increase in supplier utilization that signals a rush; zero disables
+	SupRushPremium     float64 // maximum fraction over list to offer when supply is contested
+	SupQuietDuration   float64 // fraction of the allowed duration to use without a rush; zero disables
+	SupProtectShelf    bool    // reserve space for deliveries even if sales stop
 }
 
 // Default returns the original spicebot constants.
@@ -138,6 +147,12 @@ func clampLoadedParams(path string, p *Params) {
 			slog.Warn("params: clamped out-of-range value", "file", path, "field", name, "got", orig, "clamped", *v)
 		}
 	}
+
+	// Supply strategy
+	clampF("SupContractBudget", &p.SupContractBudget, 0, 1, def.SupContractBudget)
+	clampF("SupRushThreshold", &p.SupRushThreshold, 0, 1, def.SupRushThreshold)
+	clampF("SupRushPremium", &p.SupRushPremium, 0, 1, def.SupRushPremium)
+	clampF("SupQuietDuration", &p.SupQuietDuration, 0, 1, def.SupQuietDuration)
 
 	// Auction bidding
 	clampF("BidStep", &p.BidStep, 0.01, 1.0, def.BidStep)
