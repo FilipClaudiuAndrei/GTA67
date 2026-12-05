@@ -11,6 +11,10 @@ params JSON file in `params/`, so strategies can be mixed and compared.
 | two-phase auction + price memory | Claude | auction.go, learn/market.go | AucTwoPhase, AucMarketMemory | params/two-phase.json (= combo + these) |
 | adaptive pricing | Ana | pricing.go, learn/rivals.go | Prc* | (only in combo.json for now) |
 | everything together | all | all | Auc* Sup* Prc* | params/combo.json |
+| [clod-long](clod-long.md) | Claudiu | supply.go | combo, SupQuietDuration 0 (full-length contracts) | params/clod-long.json |
+| [clod-quiet](clod-quiet.md) | Claudiu | supply.go | combo, SupRushPremium 0 | params/clod-quiet.json |
+| [clod-shelf](clod-shelf.md) | Claudiu | supply.go | combo, SupProtectShelf on | params/clod-shelf.json |
+| [clod-pricing](clod-pricing.md) | Claudiu | pricing.go | combo without Sup* | params/clod-pricing.json |
 
 ## Rules for teammates (Claudiu / Codex, Ana / Codex)
 
