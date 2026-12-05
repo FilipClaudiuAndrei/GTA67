@@ -16,3 +16,10 @@
 1. Sync review fixes + space.json additions to the device and commit locally.
 2. Start the night run at 22:00 Bucharest (command in handoff.md).
 3. Morning report.
+
+## 2026-12-05 morning
+- night1 done on Ancusi's PC: 375 games (308 search, 58 league until the PC slept at 03:54, 9 final). Report: night1-report.pdf.
+- Chosen: p2_r021 -> spicebot/params/best.json (best league record, steadiest in final). Backup: p2_r026 (tuner's final pick) -> spicebot/params/backup-r026.json.
+- Finding: tuned bots only ~0.3-0.5 rank better than default C vs strong bots; luck dominates. Next gains are code (auction timing, endgame, supplier capacity). Antigravity fixes ran 9 full games without crashes.
+- Organizers' storeIds change not on team origin/main yet (b5efca4).
+- Next: Ancusi picks approach A/B/C from the report; memory test; tuning run 2; compete.sh rehearsal.
