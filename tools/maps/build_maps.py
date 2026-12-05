@@ -378,6 +378,230 @@ description: Single-supplier bottleneck map (1 supplier, price 28, cap 1100), 5 
     capacityPerTick: 1100
 """,
     },
+    "comp40": {
+        "map.yaml": """name: Grand Basin 40
+description: Hand-made 40-store competition-scale map (12 varied zones, 7 dual-zone hubs, shelves 140-650, 10 suppliers priced 16-29, total cap 6800).
+""",
+        "stores.yaml": """stores:
+  - name: Citadel Hub
+    shelfCapacity: 650
+  - name: Imperial Spice Hall
+    shelfCapacity: 540
+  - name: Golden Spire Market
+    shelfCapacity: 480
+  - name: Royal Caravan Post
+    shelfCapacity: 420
+  - name: Narrow Alley Stall
+    shelfCapacity: 160
+  - name: Saffron Exchange
+    shelfCapacity: 500
+  - name: Velvet Dune Depot
+    shelfCapacity: 440
+  - name: Amber Arcade
+    shelfCapacity: 380
+  - name: East Archway Hub
+    shelfCapacity: 600
+  - name: Sunstone Vault
+    shelfCapacity: 460
+  - name: Ochre Trading Post
+    shelfCapacity: 390
+  - name: Mirage Terrace
+    shelfCapacity: 320
+  - name: Canyon Crossing
+    shelfCapacity: 580
+  - name: Redrock Outfitter
+    shelfCapacity: 420
+  - name: Crimson Supply
+    shelfCapacity: 360
+  - name: Copper Ridge Mart
+    shelfCapacity: 280
+  - name: Windgap Exchange
+    shelfCapacity: 400
+  - name: Gale Caravan Post
+    shelfCapacity: 340
+  - name: Dustpass Counter
+    shelfCapacity: 180
+  - name: Saltpan Junction
+    shelfCapacity: 520
+  - name: Brine Market Hall
+    shelfCapacity: 380
+  - name: Crystal Basin Shop
+    shelfCapacity: 320
+  - name: Alkali Depot
+    shelfCapacity: 260
+  - name: Palm Springs Mart
+    shelfCapacity: 380
+  - name: Springhead Bazaar
+    shelfCapacity: 340
+  - name: Emerald Well Hub
+    shelfCapacity: 500
+  - name: Jade Lantern Post
+    shelfCapacity: 350
+  - name: Terrace Spice Shop
+    shelfCapacity: 300
+  - name: Steppe Provisioner
+    shelfCapacity: 240
+  - name: Ridgeway Bridge
+    shelfCapacity: 460
+  - name: Obsidian Counter
+    shelfCapacity: 310
+  - name: Basalt Trading Co
+    shelfCapacity: 280
+  - name: Flint Mesa Market
+    shelfCapacity: 240
+  - name: Whispering Tent
+    shelfCapacity: 260
+  - name: Starlight Caravan
+    shelfCapacity: 240
+  - name: Dune Crest Hub
+    shelfCapacity: 400
+  - name: Drywell Outpost
+    shelfCapacity: 220
+  - name: Cistern Kiosk
+    shelfCapacity: 140
+  - name: North Well Shop
+    shelfCapacity: 280
+  - name: South Well Shop
+    shelfCapacity: 250
+""",
+        "zones.yaml": """zones:
+  - name: Grand Citadel
+    population: 960
+    stores:
+      - Citadel Hub
+      - Imperial Spice Hall
+      - Golden Spire Market
+      - Royal Caravan Post
+      - Narrow Alley Stall
+  - name: Saffron Quarter
+    population: 840
+    stores:
+      - Citadel Hub
+      - Saffron Exchange
+      - Velvet Dune Depot
+      - Amber Arcade
+      - East Archway Hub
+  - name: Sunstone Basin
+    population: 720
+    stores:
+      - East Archway Hub
+      - Sunstone Vault
+      - Ochre Trading Post
+      - Mirage Terrace
+  - name: Red Canyon
+    population: 680
+    stores:
+      - Canyon Crossing
+      - Redrock Outfitter
+      - Crimson Supply
+      - Copper Ridge Mart
+  - name: Windgap Pass
+    population: 600
+    stores:
+      - Canyon Crossing
+      - Windgap Exchange
+      - Gale Caravan Post
+      - Dustpass Counter
+  - name: Saltpan Flats
+    population: 560
+    stores:
+      - Saltpan Junction
+      - Brine Market Hall
+      - Crystal Basin Shop
+      - Alkali Depot
+  - name: Oasis Crescent
+    population: 520
+    stores:
+      - Saltpan Junction
+      - Palm Springs Mart
+      - Springhead Bazaar
+      - Emerald Well Hub
+  - name: Jade Terraces
+    population: 460
+    stores:
+      - Emerald Well Hub
+      - Jade Lantern Post
+      - Terrace Spice Shop
+      - Steppe Provisioner
+  - name: Obsidian Ridge
+    population: 420
+    stores:
+      - Ridgeway Bridge
+      - Obsidian Counter
+      - Basalt Trading Co
+      - Flint Mesa Market
+  - name: Whispering Dunes
+    population: 360
+    stores:
+      - Ridgeway Bridge
+      - Whispering Tent
+      - Starlight Caravan
+      - Dune Crest Hub
+  - name: Drywell Frontier
+    population: 280
+    stores:
+      - Dune Crest Hub
+      - Drywell Outpost
+      - Cistern Kiosk
+  - name: Twin Wells Oasis
+    population: 200
+    stores:
+      - North Well Shop
+      - South Well Shop
+""",
+        "suppliers.yaml": """suppliers:
+  - name: Deepwell Drills
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 16
+    capacityPerTick: 360
+  - name: Sandspring Co-op
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 17
+    capacityPerTick: 420
+  - name: Mirage Spice Guild
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 18
+    capacityPerTick: 480
+  - name: Amber Caravan Co
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 20
+    capacityPerTick: 600
+  - name: Sunstone Freight
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 21
+    capacityPerTick: 660
+  - name: Redrock Carriers
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 22
+    capacityPerTick: 720
+  - name: Saltwind Syndicate
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 24
+    capacityPerTick: 780
+  - name: Basalt Logistics
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 26
+    capacityPerTick: 860
+  - name: Dune Horizon Trade
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 27
+    capacityPerTick: 920
+  - name: Ironcrest Combine
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 29
+    capacityPerTick: 1000
+""",
+    },
 }
 
 

@@ -122,6 +122,44 @@ class TestTournamentLineupAndHelpers(unittest.TestCase):
         self.assertIn(b'name="file"; filename="test.zip"', body)
         self.assertIn(b"PK\x03\x04fake", body)
 
+    def test_comp40_map_structure(self) -> None:
+        import re
+        import zipfile
+
+        comp40 = Path(__file__).resolve().parent / "maps" / "comp40.zip"
+        self.assertTrue(comp40.is_file(), "comp40.zip must exist in tools/maps/")
+        with zipfile.ZipFile(comp40, "r") as zf:
+            stores_y = zf.read("stores.yaml").decode("utf-8")
+            zones_y = zf.read("zones.yaml").decode("utf-8")
+            sups_y = zf.read("suppliers.yaml").decode("utf-8")
+
+        store_names = re.findall(r"^\s*-\s*name:\s*(.+?)\s*$", stores_y, flags=re.MULTILINE)
+        shelves = [int(x) for x in re.findall(r"^\s*shelfCapacity:\s*(\d+)\s*$", stores_y, flags=re.MULTILINE)]
+        self.assertEqual(len(store_names), 40)
+        self.assertEqual(len(set(store_names)), 40)
+        self.assertGreater(max(shelves) - min(shelves), 300)
+
+        # Verify every zone store exists and several stores sit in 2+ zones
+        zone_pops = [int(x) for x in re.findall(r"^\s*population:\s*(\d+)\s*$", zones_y, flags=re.MULTILINE)]
+        self.assertGreaterEqual(len(zone_pops), 10)
+        self.assertGreater(max(zone_pops) - min(zone_pops), 400)
+        memberships: dict[str, int] = {s: 0 for s in store_names}
+        for line in zones_y.splitlines():
+            m = re.match(r"^\s{6}-\s+(.+?)\s*$", line)
+            if m:
+                sname = m.group(1)
+                self.assertIn(sname, memberships, f"unknown store in zones.yaml: {sname}")
+                memberships[sname] += 1
+        self.assertTrue(all(v >= 1 for v in memberships.values()), "every store must belong to >=1 zone")
+        dual_count = sum(1 for v in memberships.values() if v >= 2)
+        self.assertGreaterEqual(dual_count, 5)
+
+        prices = [int(x) for x in re.findall(r"^\s*pricePerUnit:\s*(\d+)\s*$", sups_y, flags=re.MULTILINE)]
+        caps = [int(x) for x in re.findall(r"^\s*capacityPerTick:\s*(\d+)\s*$", sups_y, flags=re.MULTILINE)]
+        self.assertGreaterEqual(len(prices), 6)
+        self.assertGreater(max(prices) - min(prices), 8)
+        self.assertGreater(max(caps) - min(caps), 300)
+
 
 class TestTuneLogic(unittest.TestCase):
     def setUp(self) -> None:

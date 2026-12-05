@@ -1,0 +1,51 @@
+suppliers:
+  - name: Deepwell Drills
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 16
+    capacityPerTick: 360
+  - name: Sandspring Co-op
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 17
+    capacityPerTick: 420
+  - name: Mirage Spice Guild
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 18
+    capacityPerTick: 480
+  - name: Amber Caravan Co
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 20
+    capacityPerTick: 600
+  - name: Sunstone Freight
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 21
+    capacityPerTick: 660
+  - name: Redrock Carriers
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 22
+    capacityPerTick: 720
+  - name: Saltwind Syndicate
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 24
+    capacityPerTick: 780
+  - name: Basalt Logistics
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 26
+    capacityPerTick: 860
+  - name: Dune Horizon Trade
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 27
+    capacityPerTick: 920
+  - name: Ironcrest Combine
+    productCategory: PRODUCE
+    qualityTier: STANDARD
+    pricePerUnit: 29
+    capacityPerTick: 1000
