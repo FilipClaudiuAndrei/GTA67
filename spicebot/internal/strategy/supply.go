@@ -142,6 +142,9 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 		if !contested && p.SupQuietDuration > 0 {
 			d = max(3, int(math.Ceil(float64(chunkDur)*p.SupQuietDuration)))
 		}
+		if contested && p.SupContestedDuration > 0 && chunkDur > 3 {
+			d = max(3, int(math.Ceil(float64(chunkDur)*p.SupContestedDuration)))
+		}
 		if p.SupProtectShelf {
 			qty = min(qty, int(room/2))
 			if qty <= 0 {

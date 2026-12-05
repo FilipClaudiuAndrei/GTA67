@@ -117,3 +117,36 @@ func TestOrderStockSplitsAndProtectsShelf(t *testing.T) {
 		t.Fatalf("planned deliveries = %d, shelf = %d, slots left = %d", total, k.st.ShelfCapacity, supply.slots)
 	}
 }
+
+func TestOrderStockShortensContestedContracts(t *testing.T) {
+	tests := []struct {
+		name      string
+		fraction  float64
+		contested bool
+		want      int
+	}{
+		{"default unchanged", 0, true, 20},
+		{"quiet unchanged", 0.5, false, 20},
+		{"contested halved", 0.5, true, 10},
+		{"contested at 75 percent", 0.75, true, 15},
+		{"minimum duration", 0.01, true, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := params.Default()
+			p.SupContestedDuration = tt.fraction
+			s := SpiceStrategy{cfg: SpiceConfig{P: p}}
+			sups := []client.Supplier{{Id: 1, PricePerUnit: 20, CapacityPerTick: 100}}
+			k := storeTick{st: client.StoreState{StoreId: 1, ShelfCapacity: 50}, e: econ{D: 20}, T: 100, t: 1}
+			supply := supplyTick{cash: 100000, rushing: map[int64]bool{1: tt.contested}, ordered: map[int64]int{}, slots: 1}
+			var duration int
+			s.orderStock(context.Background(), k, 30, sups, &supply, func(_ context.Context, req client.ContractRequest) error {
+				duration = req.DurationTicks
+				return nil
+			})
+			if duration != tt.want {
+				t.Fatalf("contract duration = %d, want %d", duration, tt.want)
+			}
+		})
+	}
+}

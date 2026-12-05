@@ -92,3 +92,19 @@ The Claudiu finalist used the Go source at 2c9eb4a with clod-contested-075.json.
 Both finalists secured two stores in every match. Anca retained a median 64,277 credits at the first tick-10 status sample, compared with 46,306 for Claudiu. Anca logged 18 empty inventory samples out of 1,715, while Claudiu logged 104 out of 1,712. Anca logged 15,497 contract submissions and 2,291 stuck-contract events. Claudiu logged 35,147 submissions and 12,381 such events. These counts describe the observed builds and do not isolate the effect of queue timing from the changes to supplier selection. Anca's median quoted price was 43 versus 40, excluding the deliberate stockout pause price.
 
 Sharks and snipers were useful auction stress opponents and won some games. The hoarder won twice and showed the upside of securing capacity, with high variability. The warrior triggered price pressure but collapsed in 88 of 126 seats. These results favor keeping Anca's supply and cash behavior as the base and evaluating the contested duration separately.
+
+## Hybrid validation
+
+The hybrid ran Anca's 70e0c2c strategy with one addition. Its preset sets SupContestedDuration to 0.75, the value selected in Batch 4. The control was the unchanged championship winner. Both had zero collapses.
+
+| Scenario | Hybrid rank | Anca rank | Hybrid score | Anca score |
+| --- | ---: | ---: | ---: | ---: |
+| Standard | 1 | 2 | 3,606,709 | 2,779,635 |
+| Auction | 1 | 7 | 3,221,466 | 1,400,830 |
+| Pricing | 1 | 2 | 4,767,815 | 2,694,685 |
+| Mixed | 3 | 2 | 2,029,086 | 2,165,887 |
+| Tight Basin | 3 | 1 | 2,213,287 | 4,675,738 |
+
+Keep the hybrid in claudiu-final.json. It won three games outright and averaged rank 1.80 against 2.80 for the control. This follow-up used one game per scenario with fixed starting seats for both finalists. The result is provisional, especially on capacity-constrained maps. Use anca-championship.json to select the championship winner's original behavior. The Go option defaults to zero.
+
+To launch the hybrid through the competition script, pass --params params/claudiu-final.json from spicebot/. The existing competition.json is unchanged. Raw validation data is under tools/results/hybrid-validation.
