@@ -40,5 +40,14 @@
  "AucSecondLate": 0.7,
  "AucMarketMemory": true,
  "SupTickBudget": true,
- "SupOverflowCancel": 0.9
+ "SupOverflowCancel": 0.9,
+ "SupStuckMemory": 20,
+ "SupStuckAfter": 0,
+ "SupEffectivePick": true,
+ "SupQueueAware": true,
+ "SupPremiumAdapt": true,
+ "SupPremiumMax": 0.4,
+ "SupFreeShare": 0.5,
+ "AucKeepWon": true,
+ "AucReserveDurFrac": 0.3
 }

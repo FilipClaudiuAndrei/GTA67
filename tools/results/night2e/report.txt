@@ -1,0 +1,12 @@
+run tools/results/night2e: 59 games
+version                   n meanRank  top3     avg   worst <100k  stuck/sub   chase/safe switches
+anti-queue-reserve      177      5.6   37%   1739k    390k     0  19218/101665  0/0
+adaptive                177      6.2   31%   1668k    645k     0  19131/100047  181/138
+anti-queue-adapt        118      7.5   16%   1505k    707k     0  14539/54914  0/0
+shark                    59      7.8   22%   1495k      0k     1     0/19044  0/0
+sniper                   59      9.2   15%   1320k      0k     3     0/21277  0/0
+anti-queue              177     10.9    7%   1144k    159k     0  67261/143607  0/0
+combo                   118     13.5    3%    835k      0k     2    0/128084  0/0
+competition             177     14.7    1%    702k     39k     4    0/176720  0/0
+playbot                  59     19.2    0%     45k      6k    57           -  0/0
+naive                    59     19.5    0%     39k      2k    59           -  0/0
