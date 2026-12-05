@@ -9,7 +9,8 @@ SAP hackathon, team of 3 humans + AI agents: Claude, Codex 1, Codex 2, Antigravi
 - 3 games, each on a **different, unknown map**. About 500 ticks, about 20 min each.
 - Auction is **SEQUENTIAL**: one store per round, hard deadline, no extension.
 - Opponents are real bots written by other teams; the bot must adapt to them.
-- Not confirmed: auctionMaxStoresPerTeam (server default 2, and 20 x 2 = 40), auction round length, whether rival prices are visible, demand settings.
+- **Max 2 stores (outposts) per team: confirmed by Ancusi 2026-12-05** (20 x 2 = 40, so every store can be sold). The bot still reads auctionSettings.maxStoresPerTeam at runtime.
+- Not confirmed: auction round length, whether rival prices are visible, demand settings.
 - Fact sheet and idea list: `.planning/competition-facts.md`. Strategy decisions come from the team; this repo holds code.
 
 ## Hard rules
