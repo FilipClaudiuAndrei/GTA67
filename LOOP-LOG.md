@@ -31,3 +31,7 @@ Among the four JSON presets, top-three finishers had empty inventory in 169 of 8
 The starting candidate averaged rank 5.57 with no collapses. Keep it as the control. It sent 29,971 of its 44,791 orders (67%) for fewer than five units. The next batch tests `SupMinSplitFrac`, which defaults to zero. `clod-min-split.json` sets it to 0.1 so a split order must cover at least 10% of the store's initial replenishment need for that tick. A better supplier can fill that minimum, or the bot can leave the small remainder for a later tick. The focused test covers supplier selection and the small remainder. Both Go vet and race tests passed.
 
 Decision pending for `clod-min-split`. Batch 2 pairs three copies against three copies of the previous candidate and retains the competition, adaptive and combo counts. The remaining six seats are shark, sniper, hoarder, naive and two playbots.
+
+## Batch 2 | First attempt
+
+The five games in the first wave exceeded the runner's 750-second timeout. The remaining five were cancelled to free the servers for a clean retry. Exclude all results in `tools/results/loop2/` from comparisons. `loop2-retry` uses the same lineup, map and game settings with four servers and a 1,800-second timeout per game. The baseline remains selected until there is a completed head-to-head batch.
