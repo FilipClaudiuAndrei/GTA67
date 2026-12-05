@@ -166,11 +166,12 @@ type WorldStore struct {
 	Pricing []PricingRequest `json:"pricing"` // non-nil for rivals only when publicStoreVisibility is ON
 }
 
-// WorldZone is one zone in GET /game/state (no store membership there).
+// WorldZone is one zone in GET /game/state.
 type WorldZone struct {
-	Id         int64  `json:"id"`
-	Name       string `json:"name"`
-	Population int    `json:"population"`
+	Id         int64   `json:"id"`
+	Name       string  `json:"name"`
+	Population int     `json:"population"`
+	StoreIds   []int64 `json:"storeIds"` // organizers' 2026-12-04 change; nil on older servers
 }
 
 // WorldState is the full GET /game/state response the spice strategy uses.

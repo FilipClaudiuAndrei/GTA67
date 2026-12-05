@@ -371,10 +371,14 @@ func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) 
 		avgMembers = float64(nStores) * float64(memberships) / float64(seenStores) / float64(len(w.Zones))
 	}
 
+	known := zoneStoreCounts(w.Zones)
 	cust := 0.0
 	soloZones := 0
 	for _, z := range a.ZoneNames {
 		unseen := math.Max(0, avgMembers-1-float64(membersSeen[z]))
+		if n, ok := known[z]; ok {
+			unseen = math.Max(0, float64(n-1-membersSeen[z])) // exact, from zones[].storeIds
+		}
 		rivals := float64(ownedSeen[z]) + unseen*fOwn
 		if s.cfg.Style != "B" && float64(seenStores) < float64(nStores)*s.cfg.P.EarlyPessimismFrac {
 			rivals = float64(ownedSeen[z]) + unseen // winner's curse: pessimistic early
@@ -643,16 +647,13 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 			continue // a new contract could not deliver enough before the end
 		}
 		invEnd := math.Max(0, float64(inv+del1)-forecast)
-		target := forecast + (s.cfg.P.TargetBuffer*forecast-invEnd)/s.cfg.P.TargetSmoothing
+		target := forecast + (taperBuffer(s.cfg.P.TargetBuffer, T, t, e.D)*forecast-invEnd)/s.cfg.P.TargetSmoothing
 		target = math.Max(0, math.Min(target, float64(st.ShelfCapacity)-invEnd))
 		need := int(math.Round(target)) - del2
 		if need < int(math.Max(3, s.cfg.P.MinOrderFrac*forecast)) {
 			continue
 		}
-		dur := e.D
-		if rem := int(T - t); dur > rem {
-			dur = rem // near the end, end exactly at T
-		}
+		dur := endgameDur(e.D, T, t)
 		if dur < 3 {
 			continue
 		}
@@ -1047,4 +1048,34 @@ func queueChunk(full, queuedAlready bool, dur int) (int, bool) {
 		return 0, false
 	}
 	return min(dur, 3), true
+}
+
+// zoneStoreCounts maps zone name -> number of stores in it, from zones[].storeIds.
+// Zones without storeIds (older servers) are left out, so callers fall back to the estimate.
+func zoneStoreCounts(zones []client.WorldZone) map[string]int {
+	m := map[string]int{}
+	for _, z := range zones {
+		if z.StoreIds != nil {
+			m[z.Name] = len(z.StoreIds)
+		}
+	}
+	return m
+}
+
+// endgameDur: near the end, end at T+1 so the contract still delivers on tick T and is
+// refunded for the undelivered tick (gap 2), instead of expiring at T.
+func endgameDur(D int, T, t int64) int {
+	if rem := int(T - t + 1); D > rem {
+		return rem
+	}
+	return D
+}
+
+// taperBuffer shrinks the stock buffer linearly to 0 over the last D ticks: leftover stock
+// is scored at the cheapest supplier price, below what we paid (gap 2).
+func taperBuffer(buf float64, T, t int64, D int) float64 {
+	if D <= 0 {
+		return buf
+	}
+	return buf * math.Max(0, math.Min(1, float64(T-t-2)/float64(D)))
 }
