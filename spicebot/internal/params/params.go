@@ -86,6 +86,8 @@ type Params struct {
 	SupStuckAfter      int     // cancel a contract still QUEUED this many ticks after submit (0 = 2, the old rule)
 	SupEffectivePick   bool    // pick the supplier with the lowest price we would really offer (list, or list+premium where contested)
 	SupQueueAware      bool    // count a supplier's queuedQuantity (if the server exposes it) as used capacity
+	SupPremiumAdapt    bool    // thermostat: raise SupRushPremium while our orders get stuck in queues, lower it when they don't
+	SupPremiumMax      float64 // upper bound for the adapted premium (0 = 0.5)
 
 	// Pricing (Ana)
 	PrcDamped          bool
@@ -178,6 +180,7 @@ func clampLoadedParams(path string, p *Params) {
 	clampF("SupOverflowCancel", &p.SupOverflowCancel, 0, 1, def.SupOverflowCancel)
 	p.SupStuckMemory = max(0, p.SupStuckMemory)
 	p.SupStuckAfter = max(0, p.SupStuckAfter)
+	clampF("SupPremiumMax", &p.SupPremiumMax, 0, 1, def.SupPremiumMax)
 
 	// Auction bidding
 	clampF("BidStep", &p.BidStep, 0.01, 1.0, def.BidStep)

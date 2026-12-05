@@ -49,3 +49,32 @@ func TestWithQueued(t *testing.T) {
 		t.Fatalf("got %+v (input %+v)", out, sups)
 	}
 }
+
+func TestAdaptPremium(t *testing.T) {
+	// starts at base, rises while stuck, capped at max
+	p := adaptPremium(0, 3, 10, 0.1, 0.5)
+	if p <= 0.1 || p > 0.13 {
+		t.Fatalf("rise: got %v", p)
+	}
+	for i := 0; i < 50; i++ {
+		p = adaptPremium(p, 3, 10, 0.1, 0.5)
+	}
+	if p != 0.5 {
+		t.Fatalf("cap: got %v", p)
+	}
+	// falls when nothing gets stuck, floored at base/4
+	for i := 0; i < 100; i++ {
+		p = adaptPremium(p, 0, 10, 0.1, 0.5)
+	}
+	if p != 0.025 {
+		t.Fatalf("floor: got %v", p)
+	}
+	// in the band: unchanged
+	if got := adaptPremium(0.2, 1, 10, 0.1, 0.5); got != 0.2 {
+		t.Fatalf("band: got %v", got)
+	}
+	// no submissions: no signal, drifts down
+	if got := adaptPremium(0.2, 0, 0, 0.1, 0.5); got >= 0.2 {
+		t.Fatalf("idle: got %v", got)
+	}
+}

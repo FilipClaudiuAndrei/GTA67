@@ -77,6 +77,9 @@ type SpiceStrategy struct {
 	rivalPricesVisible bool
 	supplyPrevious     map[int64]int
 	supplySubmitted    int
+	premium            float64 // SupPremiumAdapt: current supplier premium (0 = not started)
+	stuckEMA, subEMA   float64 // SupPremiumAdapt: smoothed stuck contracts and submissions per tick
+	lastSubmitted      int
 	stuckAt            map[int64]int64 // SupStuckMemory: supplier -> last tick one of our contracts was stuck QUEUED there
 }
 
@@ -321,6 +324,22 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 			}
 		}
 	}
+	if s.cfg.P.SupPremiumAdapt && s.cfg.P.SupRushPremium > 0 {
+		stuck := 0
+		for _, c := range snap.Contracts {
+			if cancelled[c.ContractId] && c.Status == "QUEUED" {
+				stuck++
+			}
+		}
+		s.stuckEMA = 0.8*s.stuckEMA + 0.2*float64(stuck)
+		s.subEMA = 0.8*s.subEMA + 0.2*float64(s.supplySubmitted-s.lastSubmitted)
+		s.lastSubmitted = s.supplySubmitted
+		old := s.premium
+		s.premium = adaptPremium(s.premium, s.stuckEMA, s.subEMA, s.cfg.P.SupRushPremium, s.cfg.P.SupPremiumMax)
+		if t%10 == 0 || math.Abs(s.premium-old) > 0.05 {
+			slog.Info("contracts: premium", "premium", s.premium, "stuckRate", stuckRate(s.stuckEMA, s.subEMA))
+		}
+	}
 	for sid := range recentlyStuck(s.stuckAt, t, s.cfg.P.SupStuckMemory) {
 		rushing[sid] = true
 	}
@@ -357,11 +376,16 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 			queuedAt[c.SupplierId] = true
 		}
 	}
+	premium := s.cfg.P.SupRushPremium
+	if s.cfg.P.SupPremiumAdapt && s.premium > 0 {
+		premium = s.premium
+	}
 	supply := supplyTick{
 		cash: float64(bal), budget: float64(bal) * s.cfg.P.CashForStock, storesLeft: len(snap.MyStores),
 		ordered: map[int64]int{}, queuedAt: queuedAt,
 		rushing: rushing, cancelled: cancelled,
-		slots: contractSlots(s.cfg.P.SupContractBudget, s.supplySubmitted, live, T-t),
+		premium: premium,
+		slots:   contractSlots(s.cfg.P.SupContractBudget, s.supplySubmitted, live, T-t),
 	}
 	for _, st := range snap.MyStores {
 		cust, shared := s.customers(snap, st)

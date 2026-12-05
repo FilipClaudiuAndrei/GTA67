@@ -29,6 +29,7 @@ type supplyTick struct {
 	rushing    map[int64]bool
 	cancelled  map[int64]bool
 	slots      int
+	premium    float64 // supplier premium for contested suppliers (SupRushPremium, or adapted)
 }
 
 // orderStock submits this tick's supplier contracts for one store.
@@ -73,7 +74,7 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 				contested[id] = contested[id] || v
 			}
 			pick = func(sups []client.Supplier, ordered map[int64]int, want int) *client.Supplier {
-				return cheapestEffective(sups, ordered, want, contested, p.SupRushPremium)
+				return cheapestEffective(sups, ordered, want, contested, supply.premium)
 			}
 		}
 		sp := pick(sups, supply.ordered, want)
@@ -105,7 +106,7 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 		contested := supply.rushing[sp.Id] || supply.queuedAt[sp.Id]
 		price := offerPrice(sp.PricePerUnit, full, supply.queuedAt[sp.Id], p)
 		if p.SupRushPremium > 0 {
-			price = rushOffer(sp.PricePerUnit, s.lastPrice[k.st.StoreId], contested, p.SupRushPremium)
+			price = rushOffer(sp.PricePerUnit, s.lastPrice[k.st.StoreId], contested, supply.premium)
 			if full && price == sp.PricePerUnit && p.QueueOverbid <= 0 {
 				break
 			}
@@ -220,6 +221,33 @@ func withQueued(sups []client.Supplier) []client.Supplier {
 		out[i].UsedCapacity = min(out[i].CapacityPerTick, out[i].UsedCapacity+out[i].QueuedQuantity)
 	}
 	return out
+}
+
+// stuckRate: share of our recent orders that got stuck in a supplier queue.
+func stuckRate(stuck, submitted float64) float64 {
+	if submitted < 0.5 {
+		return 0
+	}
+	return math.Min(1, stuck/submitted)
+}
+
+// adaptPremium is a thermostat on the supplier premium: while more than 15% of our orders
+// get stuck (each costs the cancel penalty), raise it 20%; under 5% lower it 10%.
+// Bounds: [base/4, max]. cur 0 = start at base.
+func adaptPremium(cur, stuckEMA, subEMA, base, maxP float64) float64 {
+	if maxP <= 0 {
+		maxP = 0.5
+	}
+	if cur <= 0 {
+		cur = base
+	}
+	switch r := stuckRate(stuckEMA, subEMA); {
+	case r > 0.15:
+		cur *= 1.2
+	case r < 0.05:
+		cur *= 0.9
+	}
+	return math.Max(base/4, math.Min(maxP, cur))
 }
 
 func cheapest(sups []client.Supplier) *client.Supplier {
