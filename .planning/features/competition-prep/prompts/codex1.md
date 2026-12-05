@@ -13,3 +13,10 @@ Read `AGENTS.md` fully first, then `.planning/competition-strategy-design.md` (R
 6. Never let end-of-tick stock + active deliveries exceed shelf capacity (overflow is discarded).
 
 Coordinate with Claude: the cash reserve for stock (design section 2) is computed on the auction side; expose a pure function in supply.go `stockReserve(...)` that estimates cash needed for the first contract of a store from suppliers + shelf + D, so the auction can call it.
+
+## Codex 1 implementation
+
+- `SupCreditCancelled` credits capacity released by confirmed cancellations against a fresh supplier snapshot. `SupSplitOrders` takes partial capacity in price order. `SupContractBudget` bundles orders and paces submissions using a fraction of the server's documented total and live limits.
+- `SupRushThreshold` detects a rise in supplier utilization and treats our queued contracts as continued pressure. `SupRushPremium` caps the increase above list, with a second cap based on the store's selling price. `SupQuietDuration` uses a fraction of the available duration in quiet periods. `SupProtectShelf` reserves space for outstanding deliveries even if sales stop.
+- All options default to off. The auction can call `stockReserve` with its first-contract duration and safety multiplier. The auction still owns bid valuation and when to apply the reserve.
+- Supply coverage includes cancellation credit, a split across two suppliers, the rush and margin caps, contract pacing, the shelf reservation, and the stock reserve. The contract total is tracked in the bot process. The server still enforces the real limit after a restart or if its configuration differs.

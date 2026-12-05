@@ -55,6 +55,14 @@ type Params struct {
 	MinMargin       float64 // ...nor below effective unit cost × (1 + MinMargin)
 	LearnDemand     bool    // adopt live estimates of the hidden demand constants
 	LearnRate       float64 // how fast an estimate replaces the current value (0..1)
+
+	SupCreditCancelled bool
+	SupSplitOrders     bool
+	SupContractBudget  float64 // fraction of documented contract limits to use; zero disables
+	SupRushThreshold   float64 // increase in supplier utilization that signals a rush; zero disables
+	SupRushPremium     float64 // maximum fraction over list to offer when supply is contested
+	SupQuietDuration   float64 // fraction of the allowed duration to use without a rush; zero disables
+	SupProtectShelf    bool    // reserve space for deliveries even if sales stop
 }
 
 // Default returns the original spicebot constants.
@@ -125,6 +133,12 @@ func clampLoadedParams(path string, p *Params) {
 			slog.Warn("params: clamped out-of-range value", "file", path, "field", name, "got", orig, "clamped", *v)
 		}
 	}
+
+	// Supply strategy
+	clampF("SupContractBudget", &p.SupContractBudget, 0, 1, def.SupContractBudget)
+	clampF("SupRushThreshold", &p.SupRushThreshold, 0, 1, def.SupRushThreshold)
+	clampF("SupRushPremium", &p.SupRushPremium, 0, 1, def.SupRushPremium)
+	clampF("SupQuietDuration", &p.SupQuietDuration, 0, 1, def.SupQuietDuration)
 
 	// Auction bidding
 	clampF("BidStep", &p.BidStep, 0.01, 1.0, def.BidStep)
