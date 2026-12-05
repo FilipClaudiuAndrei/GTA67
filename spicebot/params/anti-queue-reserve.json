@@ -42,7 +42,7 @@
  "SupTickBudget": true,
  "SupOverflowCancel": 0.9,
  "SupStuckMemory": 20,
- "SupStuckAfter": 1,
+ "SupStuckAfter": 0,
  "SupEffectivePick": true,
  "SupQueueAware": true,
  "SupPremiumAdapt": true,
