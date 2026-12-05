@@ -131,3 +131,22 @@ func TestAdaptCashShare(t *testing.T) {
 		t.Fatalf("back to base: %v", c)
 	}
 }
+
+func TestStandingMode(t *testing.T) {
+	lb := []client.LeaderboardEntry{{TeamName: "a", Score: 1000}, {TeamName: "b", Score: 900}, {TeamName: "c", Score: 800}, {TeamName: "d", Score: 680}, {TeamName: "me", Score: 500}}
+	if m := standingMode(lb, "me", 300, 500); m != 1 {
+		t.Fatalf("chase: %d", m)
+	}
+	if m := standingMode(lb, "me", 100, 500); m != 0 {
+		t.Fatalf("too early: %d", m)
+	}
+	if m := standingMode(lb, "c", 300, 500); m != -1 {
+		t.Fatalf("safe: %d", m)
+	}
+	if m := standingMode(lb, "d", 300, 500); m != 0 {
+		t.Fatalf("close behind: %d", m)
+	}
+	if m := standingMode(lb, "x", 300, 500); m != 0 {
+		t.Fatalf("unknown: %d", m)
+	}
+}

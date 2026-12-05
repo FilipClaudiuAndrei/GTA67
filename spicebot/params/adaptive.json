@@ -51,5 +51,7 @@
  "AucKeepWon": true,
  "AucReserveDurFrac": 0.3,
  "SupBufferAdapt": true,
- "SupCashAdapt": true
+ "SupCashAdapt": true,
+ "PosAdapt": true,
+ "PosChaseCut": 0.04
 }

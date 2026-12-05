@@ -91,6 +91,8 @@ type Params struct {
 	AucReserveDurFrac  float64 // reserve sized for max(InitDuration, this fraction of max contract duration D) ticks (0 = off)
 	SupBufferAdapt     bool    // thermostat per store: empty shelf -> TargetBuffer x1.15, shelf 80% full -> x0.85 (bounds 0.5x..2.5x)
 	SupCashAdapt       bool    // thermostat: raise the stock cash share while cash blocks orders for empty shelves, drift back otherwise
+	PosAdapt           bool    // leaderboard dial: outside the top 3 and far behind -> chase (cheaper price, more stock); safely top 3 -> safe (less stock)
+	PosChaseCut        float64 // chase mode: price cut fraction (0 = 0.04)
 	SupPremiumAdapt    bool    // thermostat: raise SupRushPremium while our orders get stuck in queues, lower it when they don't
 	SupPremiumMax      float64 // upper bound for the adapted premium (0 = 0.5)
 
@@ -186,6 +188,7 @@ func clampLoadedParams(path string, p *Params) {
 	p.SupStuckMemory = max(0, p.SupStuckMemory)
 	p.SupStuckAfter = max(0, p.SupStuckAfter)
 	clampF("SupPremiumMax", &p.SupPremiumMax, 0, 1, def.SupPremiumMax)
+	clampF("PosChaseCut", &p.PosChaseCut, 0, 0.3, def.PosChaseCut)
 	clampF("SupFreeShare", &p.SupFreeShare, 0, 1, def.SupFreeShare)
 	clampF("AucReserveDurFrac", &p.AucReserveDurFrac, 0, 1, def.AucReserveDurFrac)
 

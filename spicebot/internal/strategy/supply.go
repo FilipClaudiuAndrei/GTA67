@@ -51,6 +51,12 @@ func (s *SpiceStrategy) orderStock(ctx context.Context, k storeTick, forecast fl
 		s.bufMult[k.st.StoreId] = m
 		buf *= m
 	}
+	switch s.posMode {
+	case 1:
+		buf *= 1.2
+	case -1:
+		buf *= 0.85
+	}
 	invEnd := math.Max(0, float64(k.inv+k.del1)-forecast)
 	target := forecast + (taperBuffer(buf, k.T, k.t, k.e.D)*forecast-invEnd)/s.cfg.P.TargetSmoothing
 	target = math.Max(0, math.Min(target, float64(k.st.ShelfCapacity)-invEnd))
@@ -300,6 +306,34 @@ func adaptCashShare(cur, base float64, starved bool) float64 {
 		return math.Min(math.Min(0.95, 1.5*base), cur*1.1)
 	}
 	return math.Max(base, cur*0.97)
+}
+
+// standingMode reads the public leaderboard after the first quarter of the game.
+// Goal is a safe top-3 place: +1 (chase) when we are outside the top 3 and below 80% of
+// the 3rd score; -1 (safe) when we are top 3 and at least 15% above the 4th; else 0.
+func standingMode(lb []client.LeaderboardEntry, me string, t, T int64) int {
+	if T <= 0 || t*4 < T || len(lb) < 4 {
+		return 0
+	}
+	sorted := append([]client.LeaderboardEntry(nil), lb...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Score > sorted[j].Score })
+	rank := -1
+	for i, e := range sorted {
+		if e.TeamName == me {
+			rank = i
+		}
+	}
+	if rank < 0 {
+		return 0
+	}
+	mine := float64(sorted[rank].Score)
+	switch {
+	case rank >= 3 && mine < 0.8*float64(sorted[2].Score):
+		return 1
+	case rank < 3 && mine >= 1.15*float64(sorted[3].Score):
+		return -1
+	}
+	return 0
 }
 
 func cheapest(sups []client.Supplier) *client.Supplier {
