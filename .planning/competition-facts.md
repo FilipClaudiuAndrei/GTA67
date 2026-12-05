@@ -13,6 +13,11 @@
 - Customers split by store rating within each zone. Rating = fulfilment term (target 0.8) + price vs zone average (only with 2+ sellers).
 - /game/state gives zones[].storeIds (which stores serve each zone).
 
+## Verified live on local game-server (2026-12-05, Antigravity)
+- **`GET /leaderboard` during AUCTION (with a normal team API key): YES** — returns `HTTP 200` with every participating team's live `balance` (and `score` = `balance`), updated immediately as soon as each auction round closes (verified: after Team Alpha won round 1 for 7,500, Team Beta's key immediately read `Team Alpha: balance=92500` and `100000` for the other 7 teams while still in `AUCTION`).
+- **`GET /game/state` during AUCTION: YES** — returns `auctionSettings.maxStoresPerTeam` (`2`), along with `startingBalance`, `roundDurationSeconds`, `pollIntervalMs`, `bidCooldownMs`, `minBid`, and `maxBid`.
+- *Note for local testing:* rebuild `game-server/target/retail-sim-0.0.1-SNAPSHOT.jar` (`mvn -q -DskipTests package`) after merging `organizers/main` so the JAR includes `zones[].storeIds`.
+
 ## Our bot today (spicebot, branch spicebot-local, pushed to team fork)
 - Strategy C + params/best.json (tuned on 8 teams / 24 stores, Default map only).
 - Local test (200 ticks, 8 teams): ~880k from 100k start; shark persona 1.36M.
