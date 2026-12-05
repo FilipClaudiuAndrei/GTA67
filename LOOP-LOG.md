@@ -96,3 +96,26 @@ Median duration fell from 50 to 25 ticks, and median upfront cost fell from 1,38
 Among JSON presets, top-three entries showed empty inventory in 385/781 status samples (49%) versus 3,827/6,067 (63%). Their median winning bid proxy was 5 credits in both groups, and their median quoted selling price was 40 versus 39. They logged more stuck orders per entry (532 versus 456), with instrumentation varying by preset.
 
 The focused unit test, `go vet ./...`, and `go test -race ./...` passed. The loop stopped before Batch 4 as requested. Next idea for a future run is to compare `SupContestedDuration: 0.75` against the kept 0.5 preset under the same lineup. A smaller reduction may retain supplier capacity longer while preserving some cash.
+
+## Batch 4 | loop4 | Longer contested contracts
+
+Ten games completed with 200 seats. The same lineup as Batch 3 compared three copies of each supply preset. The only parameter changed was SupContestedDuration, from 0.50 to 0.75.
+
+| Preset | Entries | Mean rank | Top 3 | Collapses | Mean score |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sniper | 10 | 2.60 | 8 | 0 | 1,578,277 |
+| shark | 10 | 3.80 | 6 | 0 | 1,444,067 |
+| clod-contested-075 | 30 | 7.73 | 6 | 6 | 878,315 |
+| competition | 30 | 8.30 | 2 | 2 | 757,537 |
+| combo | 20 | 9.80 | 1 | 3 | 725,372 |
+| clod-short-contested | 30 | 9.87 | 5 | 6 | 666,696 |
+| hoarder | 10 | 10.80 | 1 | 0 | 508,339 |
+| playbot | 20 | 13.05 | 0 | 0 | 99,352 |
+| naive | 10 | 15.00 | 0 | 0 | 85,092 |
+| anti-queue-adapt | 30 | 17.70 | 1 | 29 | 71,198 |
+
+**Keep 0.75 for the championship.** Mean rank improved in seven games, tied in one and worsened in two. Median logged contract duration rose from 25 to 38 ticks. Logged submissions fell from 56,040 to 43,730, and stuck counts fell from 35,463 to 26,366. Empty inventory fell from 587/1,462 snapshots to 548/1,458. Both presets had a median inferred winning bid of 5. Median quoted price rose from 39 to 40. Equal collapse counts leave reliability open.
+
+In Batch 3, the five collapsed entries of the 0.50 preset had median cash of 20,189 at tick 200 against 332,582 in the 25 surviving entries. Their median logged stuck orders were 1,012 against 752. Compare Anca's later queue cancellation with the selected duration before attempting a more aggressive change. Treat the two changes as independent hypotheses.
+
+Go vet and race tests passed. The 0.75 preset uses the existing Go implementation. Original Batch 4 results are under tools/results/loop4.
