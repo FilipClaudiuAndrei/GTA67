@@ -1,0 +1,50 @@
+{
+ "SupFreeShare": {
+  "min": 0.25,
+  "max": 1.0,
+  "default": 0.5,
+  "type": "float"
+ },
+ "SupRushPremium": {
+  "min": 0.0,
+  "max": 0.4,
+  "default": 0.1,
+  "type": "float"
+ },
+ "AucReserveDurFrac": {
+  "min": 0.0,
+  "max": 0.6,
+  "default": 0.3,
+  "type": "float"
+ },
+ "ReserveSafety": {
+  "min": 0.8,
+  "max": 2.5,
+  "default": 1.2,
+  "type": "float"
+ },
+ "CashForStock": {
+  "min": 0.3,
+  "max": 0.95,
+  "default": 0.583025,
+  "type": "float"
+ },
+ "TargetBuffer": {
+  "min": 0.1,
+  "max": 1.5,
+  "default": 0.401797,
+  "type": "float"
+ },
+ "QueueOverbid": {
+  "min": 0.0,
+  "max": 0.3,
+  "default": 0.051776,
+  "type": "float"
+ },
+ "BidAggression": {
+  "min": 0.6,
+  "max": 2.0,
+  "default": 1.371322,
+  "type": "float"
+ }
+}

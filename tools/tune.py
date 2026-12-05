@@ -704,7 +704,8 @@ def run_tuning(
         elif cand_idx == len(seeds) and not seeds:
             params_dict = default_params(space)
         else:
-            params_dict = sample_random_params(space, rng)
+            # keep the first seed's flags (feature switches not in the space), resample only the space
+            params_dict = {**(seeds[0] if seeds else {}), **sample_random_params(space, rng)}
         cpath = register_candidate(cand_id, params_dict)
         p1_cands.append(cand_id)
 
@@ -786,7 +787,7 @@ def run_tuning(
         is_random = (rng.random() < 0.20) or not league
         if is_random:
             origin = "random"
-            chall_params = sample_random_params(space, rng)
+            chall_params = {**dict((seed_params_list or [{}])[0]), **sample_random_params(space, rng)}
         else:
             parent_id = rng.choice(league)
             origin = f"mutate({parent_id})"
