@@ -357,6 +357,17 @@ func (s *SpiceStrategy) maxBidFloat(snap game.Snapshot, a *client.AuctionEvent) 
 			bid = math.Min(bid, math.Max(float64(set.MinBid), s.cfg.P.AucMarketMult*rate*rel))
 		}
 	}
+	// React to the rivals' bidding style, seen in the prices of closed rounds.
+	if s.cfg.P.AucReactive && !panicDNQ && ramp <= 1 {
+		rate, n := marketRate(snap.RoundPrices, snap.RoundWinners, s.auc.rels(), snap.TeamName)
+		if n >= max(2, s.cfg.P.AucMarketMin) {
+			f := reactiveFactor(rate/math.Max(1, float64(s.auc.startBalance(bal))), rel)
+			if f != 1 {
+				slog.Info("auction: reactive", "store", a.StoreName, "heat", rate/math.Max(1, float64(s.auc.startBalance(bal))), "rel", rel, "factor", f)
+			}
+			bid *= f
+		}
+	}
 	// Nobody can outbid the richest rival that still has a free slot.
 	if s.cfg.P.AucRivalBudget {
 		if c, ok := rivalBudgetCap(s.auc.rivalCash(), wins, capStores, snap.TeamName); ok {
@@ -656,4 +667,19 @@ func reserveDur(initDur, D int, frac float64) int {
 		return initDur
 	}
 	return max(initDur, int(math.Ceil(frac*float64(D))))
+}
+
+// reactiveFactor: heat = what rivals pay for an average store, as a share of starting
+// cash. Hot (> 35%): rivals overpay, so leave them the top stores and bid more for the
+// cheaper ones. Cold (< 10%): rivals are passive, so grab the top stores early.
+func reactiveFactor(heat, rel float64) float64 {
+	switch {
+	case heat > 0.35 && rel >= 1.2:
+		return 0.7
+	case heat > 0.35 && rel < 1:
+		return 1.2
+	case heat > 0 && heat < 0.10 && rel >= 1.2:
+		return 1.3
+	}
+	return 1
 }

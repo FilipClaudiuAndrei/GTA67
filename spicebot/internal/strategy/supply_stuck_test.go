@@ -150,3 +150,14 @@ func TestStandingMode(t *testing.T) {
 		t.Fatalf("unknown: %d", m)
 	}
 }
+
+func TestReactiveFactor(t *testing.T) {
+	cases := []struct{ heat, rel, want float64 }{
+		{0.5, 1.5, 0.7}, {0.5, 0.8, 1.2}, {0.5, 1.1, 1}, {0.05, 1.5, 1.3}, {0.05, 0.8, 1}, {0.2, 1.5, 1}, {0, 1.5, 1},
+	}
+	for _, c := range cases {
+		if got := reactiveFactor(c.heat, c.rel); got != c.want {
+			t.Fatalf("heat %v rel %v: got %v want %v", c.heat, c.rel, got, c.want)
+		}
+	}
+}
