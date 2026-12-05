@@ -118,25 +118,34 @@ func TestOrderStockSplitsAndProtectsShelf(t *testing.T) {
 	}
 }
 
-func TestOrderStockSkipsSmallFragments(t *testing.T) {
-	p := params.Default()
-	p.SupSplitOrders = true
-	p.SupContractBudget = 0.8
-	p.SupFreeShare = 0.5
-	p.SupMinSplitFrac = 0.1
-	s := SpiceStrategy{cfg: SpiceConfig{P: p}}
-	sups := []client.Supplier{
-		{Id: 1, PricePerUnit: 10, CapacityPerTick: 7},
-		{Id: 2, PricePerUnit: 20, CapacityPerTick: 100},
+func TestOrderStockShortensContestedContracts(t *testing.T) {
+	tests := []struct {
+		name      string
+		fraction  float64
+		contested bool
+		want      int
+	}{
+		{"default unchanged", 0, true, 20},
+		{"quiet unchanged", 0.5, false, 20},
+		{"contested shortened", 0.5, true, 10},
+		{"minimum duration", 0.01, true, 3},
 	}
-	k := storeTick{st: client.StoreState{StoreId: 1, ShelfCapacity: 52}, e: econ{D: 8}, T: 50, t: 1}
-	supply := supplyTick{cash: 100000, ordered: map[int64]int{}, slots: 5}
-	var requests []client.ContractRequest
-	s.orderStock(context.Background(), k, 52, sups, &supply, func(_ context.Context, req client.ContractRequest) error {
-		requests = append(requests, req)
-		return nil
-	})
-	if len(requests) != 1 || requests[0].SupplierId != 2 || requests[0].QuantityPerTick != 50 {
-		t.Fatalf("want one order of 50 from supplier 2, got %+v", requests)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := params.Default()
+			p.SupContestedDuration = tt.fraction
+			s := SpiceStrategy{cfg: SpiceConfig{P: p}}
+			sups := []client.Supplier{{Id: 1, PricePerUnit: 20, CapacityPerTick: 100}}
+			k := storeTick{st: client.StoreState{StoreId: 1, ShelfCapacity: 50}, e: econ{D: 20}, T: 100, t: 1}
+			supply := supplyTick{cash: 100000, rushing: map[int64]bool{1: tt.contested}, ordered: map[int64]int{}, slots: 1}
+			var duration int
+			s.orderStock(context.Background(), k, 30, sups, &supply, func(_ context.Context, req client.ContractRequest) error {
+				duration = req.DurationTicks
+				return nil
+			})
+			if duration != tt.want {
+				t.Fatalf("contract duration = %d, want %d", duration, tt.want)
+			}
+		})
 	}
 }

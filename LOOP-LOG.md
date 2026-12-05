@@ -34,4 +34,40 @@ Decision pending for `clod-min-split`. Batch 2 pairs three copies against three 
 
 ## Batch 2 | First attempt
 
-The five games in the first wave exceeded the runner's 750-second timeout. The remaining five were cancelled to free the servers for a clean retry. Exclude all results in `tools/results/loop2/` from comparisons. `loop2-retry` uses the same lineup, map and game settings with four servers and a 1,800-second timeout per game. The baseline remains selected until there is a completed head-to-head batch.
+The five games in the first wave exceeded the runner's 750-second timeout. The remaining five were cancelled to free the servers for a clean retry. The first restart attached to servers that were still shutting down and lost its connections. Exclude `tools/results/loop2/` and `tools/results/loop2-retry/` from comparisons.
+
+The clean retry is `loop2-final`. Reproduce the comparison on Linux from the repository root with a prebuilt local game-server JAR.
+
+```bash
+python3 tools/tournament.py --run-id loop2-final --server http://127.0.0.1:18810 \
+  --servers 4 --game-timeout 1800 --map-file tools/maps/comp40.zip \
+  --seats 20 --games 10 --playing-ticks 500 --tick-ms 500 --auction-round-seconds 2 \
+  --playbot-dir playbot --spicebot-args=--playing-ticks=500 --skip-store-detail \
+  --server-jar game-server/target/retail-sim-0.0.1-SNAPSHOT.jar \
+  --lineup 'spicebot:params=spicebot/params/clod-min-split.json,spicebot:params=spicebot/params/anti-queue-reserve.json,spicebot:params=spicebot/params/clod-min-split.json,spicebot:params=spicebot/params/anti-queue-reserve.json,spicebot:params=spicebot/params/clod-min-split.json,spicebot:params=spicebot/params/anti-queue-reserve.json,spicebot:params=spicebot/params/competition.json*3,spicebot:params=spicebot/params/anti-queue-adapt.json*3,spicebot:params=spicebot/params/combo.json*2,spicebot:persona=shark,spicebot:persona=sniper,spicebot:persona=hoarder,naive,playbot*2'
+```
+
+The baseline remains selected until there is a completed head-to-head batch.
+
+## Batch 2 | loop2-final | Minimum split size
+
+All 10 games finished with 200 seats and 500 ticks logged per game. Wall time was 24m 23s.
+
+| Preset | Entries | Mean rank | Top 3 | Collapses | Mean score |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| shark | 10 | 2.70 | 9/10 | 0 | 1,946,998 |
+| sniper | 10 | 3.00 | 9/10 | 1 | 1,789,861 |
+| competition | 30 | 6.97 | 2/30 | 0 | 865,210 |
+| combo | 20 | 7.55 | 1/20 | 0 | 838,172 |
+| anti-queue-reserve | 30 | 9.23 | 5/30 | 7 | 769,244 |
+| clod-min-split | 30 | 11.73 | 3/30 | 13 | 428,467 |
+| playbot | 20 | 11.80 | 0/20 | 0 | 100,000 |
+| hoarder | 10 | 12.60 | 0/10 | 0 | 275,297 |
+| naive | 10 | 13.80 | 0/10 | 0 | 86,833 |
+| anti-queue-adapt | 30 | 17.80 | 1/30 | 29 | 84,274 |
+
+**Dropped.** Minimum split size improved mean rank in three games and worsened it in seven. It reduced orders from 44,249 to 15,610 and instrumented stuck contracts from 26,507 to 10,015, but empty inventory samples rose from 44% to 46%, and six additional entries collapsed. The successful baseline remains `anti-queue-reserve.json`. The rejected code and preset are available in commit `0d6761a`.
+
+Among JSON presets, top-three finishers logged fewer empty inventory samples (114/581, 20% versus 3,712/6,186, 60%). Median inferred auction spend per tracked win was 4 versus 5, and median quoted price was 39 versus 40. They averaged 340 instrumented stuck contracts against 353 for the others. Both candidates paid a median of 5 for their tracked wins. The submissions log showed no deliberate full-supplier queue orders in either group. Both original playbots acquired no stores in all games.
+
+Next candidate `clod-short-contested.json` changes only `SupContestedDuration`, which defaults to zero. At 0.5 it halves the prepayment duration when the selected supplier is already contested, rounding up and respecting the three-tick minimum. The candidate tests whether reducing the size of each cash commitment preserves supply access more effectively than filtering out small orders. This can also give up useful secured capacity sooner. The paired test uses the same lineup as above with the new candidate in the three experimental seats.

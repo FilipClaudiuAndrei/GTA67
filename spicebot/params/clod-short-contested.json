@@ -50,5 +50,5 @@
     "SupFreeShare":  0.5,
     "AucKeepWon":  true,
     "AucReserveDurFrac":  0.3,
-    "SupMinSplitFrac":  0.1
+    "SupContestedDuration":  0.5
 }
