@@ -7,5 +7,7 @@
 - [x] Read league2-cmp, report (league2-cmp-report.md): two-phase wins
 - [x] competition.json = two-phase-fix (0f3d7ea)
 - [ ] Brainstorm next items (low-cash queueing, post-auction reserve)
-- [ ] League/tuner tonight with two-phase-fix (after Ancusi's go)
+- [x] Leak found: 40-55% of supplier orders stuck in queue, 20% cancel penalty -> anti-queue, anti-queue-adapt, anti-queue-reserve, adaptive (4 dials incl. leaderboard)
+- [x] tools/league_report.py; COMPETE.md between-games playbook
+- [ ] League night2d running (PC, 3 servers, ~200 games): pick winner -> competition.json in the morning
 - [ ] Final rehearsal before game 1
