@@ -71,6 +71,7 @@ type SpiceStrategy struct {
 	priorK             float64
 	mem                map[string]learn.TeamProfile // profiles from earlier games
 	memSaved           bool
+	rivals             learn.RivalSheet
 	rivalVisChecked    bool
 	rivalPricesVisible bool
 	supplyPrevious     map[int64]int
@@ -226,6 +227,10 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 	}
 	sups, err := s.client.GetSuppliers(ctx) // live usedCapacity
 	freshSuppliers := err == nil && len(sups) != 0
+	observedSuppliers := sups
+	if err != nil {
+		observedSuppliers = nil
+	}
 	if !freshSuppliers {
 		sups = snap.Suppliers
 	}
@@ -242,6 +247,9 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 				rushing[c.SupplierId] = true
 			}
 		}
+	}
+	if s.cfg.P.PrcRivalSheet {
+		s.rivals.Observe(snap.Tick, snap.TeamName, snap.Zones, snap.Leaderboard, observedSuppliers)
 	}
 	s.category, s.tier = sups[0].ProductCategory, sups[0].QualityTier
 	if s.maxDur == 0 {
