@@ -290,6 +290,9 @@ func (s *SpiceStrategy) OnTick(ctx context.Context) {
 	}
 	bal := s.balance
 	s.mu.Unlock()
+	if t%10 == 0 {
+		logStatus(snap, t, bal)
+	}
 
 	// Cancel first, so the order logic sees the real pipeline.
 	cancelled := map[int64]bool{}
@@ -537,4 +540,28 @@ func adoptDemand(prior, cur, est float64, ok bool, p params.Params) float64 {
 // sawAuction: this process saw at least half of the auction rounds close.
 func sawAuction(closedSeen, nStores int) bool {
 	return nStores > 0 && 2*closedSeen >= nStores
+}
+
+// logStatus is a periodic money/stock line for post-game analysis (tools/analyze, reports).
+func logStatus(snap game.Snapshot, t, bal int64) {
+	inv, used, shelf := 0, 0, 0
+	for _, st := range snap.MyStores {
+		shelf += st.ShelfCapacity
+		used += st.UsedShelfSpace
+		for _, it := range st.Inventory {
+			inv += it.Quantity
+		}
+	}
+	active, queued, perTick := 0, 0, 0
+	for _, c := range snap.Contracts {
+		switch c.Status {
+		case "ACTIVE":
+			active++
+			perTick += c.QuantityPerTick
+		case "QUEUED":
+			queued++
+		}
+	}
+	slog.Info("status", "tick", t, "balance", bal, "inv", inv, "shelfUsed", used, "shelf", shelf,
+		"active", active, "queued", queued, "inflowPerTick", perTick)
 }
