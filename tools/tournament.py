@@ -643,6 +643,7 @@ class ServerPool:
         auto_start: bool = True,
         server_jar: Path | None = None,
         map_file: Path | None = None,
+        seats: int = 8,
     ) -> None:
         self.repo_root = repo_root
         self.urls = build_server_urls(base_url, count)
@@ -651,6 +652,7 @@ class ServerPool:
         self.auto_start = auto_start
         self.server_jar = server_jar
         self.map_file = map_file
+        self.seats = seats
         self._procs: list[tuple[subprocess.Popen[Any], Any, Path, ApiClient]] = []
         self._queue: queue.Queue[ServerSlot] = queue.Queue()
 
@@ -697,7 +699,7 @@ class ServerPool:
                 raise TimeoutError(f"Timed out waiting for local game-servers on ports {ports}")
 
         for api in apis:
-            resolved = resolve_team_ids(api)
+            resolved = ensure_teams(api, self.seats)
             uploaded_map_id = upload_map_file(api, self.map_file) if self.map_file is not None else None
             self._queue.put(ServerSlot(api=api, resolved_teams=resolved, map_id=uploaded_map_id))
 
@@ -720,18 +722,102 @@ class ServerPool:
         self._procs.clear()
 
 
-def resolve_team_ids(api: ApiClient) -> list[tuple[int, str, str]]:
-    """Map README team names + keys to live DB team IDs from GET /admin/teams."""
+def ensure_teams(
+    api: ApiClient,
+    count: int = 8,
+    *,
+    key_cache_path: Path | None = None,
+) -> list[tuple[int, str, str]]:
+    """Ensure `count` player teams exist on the local server and return [(id, name, api_key), ...].
+
+    Uses the 8 seeded README teams for seats 0..7 and creates extra `House 09..House N` teams
+    via POST /admin/teams/named-bulk when count > 8. Keys for dynamically created houses are
+    cached only in /tmp (never inside the git repo) and reset via admin API if stale.
+    """
+    if count < 1:
+        raise ValueError(f"count must be >= 1, got {count}")
     status, teams = api.request("GET", "/admin/teams", admin=True)
     if status != 200 or not isinstance(teams, list):
         raise RuntimeError(f"GET /admin/teams failed on {api.base_url}: HTTP {status} {teams}")
     by_name = {t["name"]: int(t["id"]) for t in teams}
+
     resolved: list[tuple[int, str, str]] = []
-    for name, key in README_TEAMS:
+    for name, key in README_TEAMS[: min(count, len(README_TEAMS))]:
         if name not in by_name:
             raise RuntimeError(f"Expected seeded team '{name}' not found in /admin/teams: {list(by_name)}")
         resolved.append((by_name[name], name, key))
+
+    if count <= len(README_TEAMS):
+        return resolved
+
+    cache_file = key_cache_path or Path(f"/tmp/spice-local-keys-{api.port}.json")
+    cached_keys: dict[str, str] = {}
+    if cache_file.is_file():
+        try:
+            raw_cache = json.loads(cache_file.read_text(encoding="utf-8"))
+            if isinstance(raw_cache, dict):
+                cached_keys = {str(k): str(v) for k, v in raw_cache.items()}
+        except (OSError, json.JSONDecodeError):
+            cached_keys = {}
+
+    extra_names = [f"House {i:02d}" for i in range(len(README_TEAMS) + 1, count + 1)]
+    missing_names = [nm for nm in extra_names if nm not in by_name]
+    created_by_name: dict[str, tuple[int, str]] = {}
+
+    if missing_names:
+        # Admin named-bulk supports up to 30 names per batch
+        for start in range(0, len(missing_names), 30):
+            batch = missing_names[start : start + 30]
+            st_b, resp_b = api.request("POST", "/admin/teams/named-bulk", body={"names": batch}, admin=True)
+            if st_b not in (200, 201) or not isinstance(resp_b, list):
+                raise RuntimeError(
+                    f"POST /admin/teams/named-bulk failed on {api.base_url}: HTTP {st_b} {resp_b}"
+                )
+            for item in resp_b:
+                nm = str(item["name"])
+                tid = int(item["id"])
+                key = str(item["apiKey"])
+                by_name[nm] = tid
+                created_by_name[nm] = (tid, key)
+                cached_keys[nm] = key
+
+    cache_dirty = bool(created_by_name)
+    for nm in extra_names:
+        if nm in created_by_name:
+            tid, key = created_by_name[nm]
+            resolved.append((tid, nm, key))
+            continue
+        tid = by_name[nm]
+        key = cached_keys.get(nm, "")
+        valid = False
+        if key:
+            st_me, _ = api.request("GET", "/teams/me", api_key=key)
+            valid = st_me == 200
+        if not valid:
+            st_r, resp_r = api.request("POST", f"/admin/teams/{tid}/reset-key", admin=True)
+            if st_r != 200 or not isinstance(resp_r, dict) or "apiKey" not in resp_r:
+                raise RuntimeError(
+                    f"POST /admin/teams/{tid}/reset-key failed on {api.base_url}: HTTP {st_r} {resp_r}"
+                )
+            key = str(resp_r["apiKey"])
+            cached_keys[nm] = key
+            cache_dirty = True
+        resolved.append((tid, nm, key))
+
+    if cache_dirty:
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(json.dumps(cached_keys, indent=2) + "\n", encoding="utf-8")
+            os.chmod(cache_file, 0o600)
+        except OSError:
+            pass
+
     return resolved
+
+
+def resolve_team_ids(api: ApiClient) -> list[tuple[int, str, str]]:
+    """Map README team names + keys to live DB team IDs from GET /admin/teams."""
+    return ensure_teams(api, len(README_TEAMS))
 
 
 def cancel_active_games(api: ApiClient) -> None:
@@ -761,6 +847,8 @@ def parse_bot_token(token: str) -> BotSpec:
     low = raw.lower()
     if low in ("playbot", "playbot-fixed"):
         return BotSpec(bot_type="playbot", strategy="", label="playbot-fixed")
+    if low == "naive":
+        return BotSpec(bot_type="spicebot", strategy="naive", label="spicebot:naive")
     if low == "spicebot":
         return BotSpec(bot_type="spicebot", strategy="C", label="spicebot:C")
     if not low.startswith("spicebot:"):
@@ -816,29 +904,64 @@ def parse_bot_token(token: str) -> BotSpec:
     )
 
 
-def parse_lineup(lineup_str: str) -> list[BotSpec]:
-    items = [s.strip() for s in lineup_str.split(",") if s.strip()]
-    if len(items) != 8:
-        raise ValueError(f"--lineup must specify exactly 8 bots, got {len(items)}: {items}")
-    return [parse_bot_token(item) for item in items]
+def parse_lineup(lineup_str: str, expected_seats: int | None = None) -> list[BotSpec]:
+    """Parse a comma-separated bot lineup (supports optional `*N` repeat suffix, e.g. `playbot*3`)."""
+    raw_items = [s.strip() for s in lineup_str.split(",") if s.strip()]
+    specs: list[BotSpec] = []
+    for item in raw_items:
+        m = re.match(r"^(.+?)\*(\d+)$", item)
+        if m:
+            tok, rep = m.group(1).strip(), int(m.group(2))
+            if rep < 1:
+                raise ValueError(f"Repeat count must be >= 1 in '{item}'")
+            spec = parse_bot_token(tok)
+            specs.extend([spec] * rep)
+        else:
+            specs.append(parse_bot_token(item))
+    if expected_seats is not None:
+        if len(specs) != expected_seats:
+            raise ValueError(f"--lineup must specify exactly {expected_seats} bots, got {len(specs)}: {raw_items}")
+    elif len(specs) < 2:
+        raise ValueError(f"--lineup must specify at least 2 bots, got {len(specs)}: {raw_items}")
+    return specs
+
+
+def preset_sparring20(focus_bot: str = "spicebot:C") -> list[BotSpec]:
+    """Balanced 20-seat sparring lineup: focus + playbot-fixed + personas + naive + spicebot copies."""
+    lineup = (
+        f"{focus_bot},"
+        "spicebot:C*4,"
+        "spicebot:persona=shark*3,"
+        "spicebot:persona=sniper*3,"
+        "spicebot:persona=hoarder*2,"
+        "spicebot:persona=warrior*2,"
+        "naive*2,"
+        "playbot*3"
+    )
+    return parse_lineup(lineup, expected_seats=20)
 
 
 def build_matchups(args: argparse.Namespace) -> list[tuple[str, list[BotSpec]]]:
-    """Return list of (matchup_label, base_8_bot_lineup) to run for args.games each."""
+    """Return list of (matchup_label, base_N_bot_lineup) to run for args.games each."""
+    seats = getattr(args, "seats", 8)
+    preset = getattr(args, "preset", "")
     if args.lineup:
-        return [("lineup", parse_lineup(args.lineup))]
+        specs = parse_lineup(args.lineup)
+        return [("lineup", specs)]
+    if preset == "sparring20":
+        return [("sparring20", preset_sparring20())]
     if args.strategies:
         strategies = [s.strip() for s in args.strategies.split(",") if s.strip()]
         ours_count = args.ours_count
-        if not (1 <= ours_count <= 8):
-            raise ValueError("--ours-count must be between 1 and 8")
+        if not (1 <= ours_count <= seats):
+            raise ValueError(f"--ours-count must be between 1 and {seats}")
         matchups: list[tuple[str, list[BotSpec]]] = []
         for strat in strategies:
             lineup = [BotSpec("spicebot", strat, f"spicebot:{strat}") for _ in range(ours_count)]
-            lineup += [BotSpec("playbot", "", "playbot-fixed") for _ in range(8 - ours_count)]
+            lineup += [BotSpec("playbot", "", "playbot-fixed") for _ in range(seats - ours_count)]
             matchups.append((f"strategy_{strat}", lineup))
         return matchups
-    return [("sparring_8x_playbot", [BotSpec("playbot", "", "playbot-fixed") for _ in range(8)])]
+    return [(f"sparring_{seats}x_playbot", [BotSpec("playbot", "", "playbot-fixed") for _ in range(seats)])]
 
 
 def rotate_lineup(base_lineup: list[BotSpec], shift: int) -> list[BotSpec]:
@@ -912,6 +1035,10 @@ def build_bot_command(
             seat.api_key,
             f"--strategy={seat.spec.strategy or 'C'}",
         ]
+        if seat.spec.strategy == "naive" and "--contract-dur" not in spicebot_extra and not any(
+            a.startswith("--contract-dur=") for a in spicebot_extra
+        ):
+            cmd += ["--contract-dur", str(default_playbot_dur)]
         if seat.spec.persona:
             if caps.has_persona:
                 cmd += ["--persona", seat.spec.persona]
@@ -1136,7 +1263,10 @@ def run_single_game(
     assignments_by_name = {a.team_name: a for a in assignments}
 
     ours_seats = [f"{a.team_name}({a.spec.label})" for a in assignments if a.spec.bot_type == "spicebot"]
-    seat_summary = ", ".join(ours_seats) if ours_seats else "8x playbot-fixed"
+    if len(ours_seats) > 8:
+        seat_summary = f"{len(ours_seats)} spicebots + {len(assignments) - len(ours_seats)} playbots ({len(assignments)} seats)"
+    else:
+        seat_summary = ", ".join(ours_seats) if ours_seats else f"{len(assignments)}x playbot-fixed"
     if verbose:
         print(
             f"[game {game_index} @:{api.port}] id={game_id} matchup={matchup_label} "
@@ -1408,10 +1538,17 @@ def parse_args() -> argparse.Namespace:
         default=1,
         help="Number of spicebot seats per game when --strategies is set (default: 1)",
     )
+    p.add_argument("--seats", type=int, default=8, help="Number of player seats per game (default: 8; supports up to 30, e.g. 20)")
+    p.add_argument(
+        "--preset",
+        default="",
+        choices=["", "sparring20"],
+        help="Optional built-in lineup preset (e.g. sparring20 for 20-seat competition sparring)",
+    )
     p.add_argument(
         "--lineup",
         default="",
-        help="Explicit 8-bot lineup rotated each game, e.g. spicebot:C,spicebot:persona=shark,spicebot:params=p.json,playbot,...",
+        help="Explicit bot lineup rotated each game (supports *N repeats, e.g. spicebot:C*5,spicebot:persona=shark*3,playbot*3,...)",
     )
     p.add_argument("--playbot-dir", default="playbot-fixed", help="Sparring bot dir relative to repo root")
     p.add_argument("--spicebot-dir", default="spicebot", help="Our bot dir relative to repo root")
@@ -1436,12 +1573,13 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     bot_logs_dir = out_dir / "bot_logs"
 
+    matchups = build_matchups(args)
+    max_seats = max(len(lineup) for _, lineup in matchups)
     if args.game_timeout <= 0:
         est_play_s = (args.playing_ticks * args.tick_ms) / 1000.0
-        est_auc_s = 24 * args.auction_round_seconds
+        est_stores = max(24, max_seats * 2)
+        est_auc_s = est_stores * args.auction_round_seconds
         args.game_timeout = max(120.0, est_play_s * 2.0 + est_auc_s * 2.0 + 90.0)
-
-    matchups = build_matchups(args)
     needs_playbot = any(s.bot_type == "playbot" for _, lineup in matchups for s in lineup)
     needs_spicebot = any(s.bot_type == "spicebot" for _, lineup in matchups for s in lineup)
 
@@ -1476,6 +1614,7 @@ def main() -> int:
         auto_start=not args.no_start_server,
         server_jar=server_jar,
         map_file=map_file,
+        seats=max_seats,
     )
     pool.start()
 
@@ -1527,7 +1666,7 @@ def main() -> int:
                                 api_key=slot.resolved_teams[i][2],
                                 spec=rotated[i],
                             )
-                            for i in range(8)
+                            for i in range(len(rotated))
                         ]
                         recs = run_single_game(
                             api=slot.api,

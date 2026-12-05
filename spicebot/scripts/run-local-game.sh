@@ -3,23 +3,25 @@
 #
 # Usage (from the spicebot folder, in WSL):
 #   scripts/run-local-game.sh [seat strategies...]
-#   seat = A|B|C|naive|old (OLD_BIN), a sparring persona (shark|sniper|hoarder|warrior), or a params file (*.json)
-#   e.g. scripts/run-local-game.sh A B C naive naive naive naive naive
+#   seat = A|B|C|naive|playbot|old (OLD_BIN), a sparring persona (shark|sniper|hoarder|warrior), or a params file (*.json)
+#   e.g. scripts/run-local-game.sh params/best.json shark sniper naive
+#   e.g. PRESET=sparring20 MAP_FILE=../tools/maps/comp40.zip TICKS=200 AUCTION_SEC=3 scripts/run-local-game.sh params/best.json
 #
 # Settings come from environment variables, so short games are easy:
-#   TICKS=150 AUCTION_SEC=3 scripts/run-local-game.sh A B C
-#
 #   SERVER       game server URL                 (default http://localhost:8080)
 #   ADMIN        admin secret                    (default changeme-local)
 #   TICKS        playing ticks                   (default 200)
 #   TICK_MS      ms per tick, server minimum 500 (default 500)
 #   AUCTION_SEC  seconds per auction round       (default 3)
 #   BALANCE      starting balance                (default 100000)
+#   SEATS_COUNT  number of player seats (2..30)  (default 8, or auto-expanded to arg count / 20 with PRESET=sparring20)
+#   PRESET       optional preset: sparring20     (fills up to 20 seats with playbot, personas, naive, and spicebot copies)
+#   MAP_FILE     optional map ZIP or YAML folder (e.g. ../tools/maps/comp40.zip)
 #   LABEL        name of the logs folder         (default a timestamp)
 #   EXTRA_ARGS   extra flags for every spicebot  (e.g. "--snipe-frac 0.3")
 #
-# Seats without a strategy get "naive". Logs go to logs/<LABEL>/.
-# The team keys are the local test keys from the game-server README.
+# Seats beyond the 8 seeded README teams are auto-created via POST /admin/teams/named-bulk
+# with keys cached only in /tmp (never stored in git). Logs go to logs/<LABEL>/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,34 +31,100 @@ TICKS=${TICKS:-200}
 TICK_MS=${TICK_MS:-500}
 AUCTION_SEC=${AUCTION_SEC:-3}
 BALANCE=${BALANCE:-100000}
+PRESET=${PRESET:-}
+MAP_FILE=${MAP_FILE:-}
 LABEL=${LABEL:-$(date +%Y%m%d-%H%M%S)}
 EXTRA_ARGS=${EXTRA_ARGS:-}
 
-TEAM_IDS=(1 2 3 4 5 7 8 9)   # 6 is the Spectator
-NAMES=("Team Alpha" "Team Beta" "Team Gamma" "Team Delta" "Team Epsilon" "Team Zeta" "Team Eta" "Team Theta")
-KEYS=(alpha-key-0000000100000000000000 beta-key-00000000200000000000000 gamma-key-0000000300000000000000 delta-key-0000000400000000000000 epsilon-key-00000050000000000000 zeta-key-00000006000000000000000 eta-key-000000007000000000000000 theta-key-0000000800000000000000)
-
 SEATS=("$@")
-while [ ${#SEATS[@]} -lt 8 ]; do SEATS+=(naive); done
+if [ "$PRESET" = "sparring20" ]; then
+  SEATS_COUNT=${SEATS_COUNT:-20}
+  SPARRING_FILL=(C C C C shark shark shark sniper sniper sniper hoarder hoarder warrior warrior naive naive playbot playbot playbot)
+  idx=0
+  while [ ${#SEATS[@]} -lt "$SEATS_COUNT" ]; do
+    SEATS+=("${SPARRING_FILL[$((idx % ${#SPARRING_FILL[@]}))]}")
+    idx=$((idx + 1))
+  done
+else
+  default_seats=8
+  if [ ${#SEATS[@]} -gt "$default_seats" ]; then
+    default_seats=${#SEATS[@]}
+  fi
+  SEATS_COUNT=${SEATS_COUNT:-$default_seats}
+  while [ ${#SEATS[@]} -lt "$SEATS_COUNT" ]; do SEATS+=(naive); done
+fi
 
 mkdir -p bin "logs/$LABEL"
 echo "Building spicebot..."
 go build -o bin/spicebot ./cmd/bot
 
+NEEDS_PLAYBOT=0
+for st in "${SEATS[@]}"; do
+  if [ "$st" = "playbot" ] || [ "$st" = "playbot-fixed" ]; then
+    NEEDS_PLAYBOT=1
+    break
+  fi
+done
+if [ "$NEEDS_PLAYBOT" -eq 1 ]; then
+  echo "Building playbot-fixed..."
+  (cd ../playbot-fixed && go build -o ../spicebot/bin/playbot-fixed ./cmd/bot)
+fi
+
+# Provision up to SEATS_COUNT teams (8 seeded + dynamic House 09..N via admin API; keys stay in /tmp only)
+# and optionally upload MAP_FILE.
+TEAM_INFO_FILE="logs/$LABEL/.teams_runtime.json"
+trap 'rm -f "$TEAM_INFO_FILE"' EXIT
+python3 - "$SERVER" "$ADMIN" "$SEATS_COUNT" "$MAP_FILE" "$TEAM_INFO_FILE" <<'PY'
+import json, sys
+from pathlib import Path
+
+server, admin, seats_n, map_file, out_path = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], Path(sys.argv[5])
+repo_root = Path.cwd().parent
+sys.path.insert(0, str(repo_root / "tools"))
+import tournament  # noqa: E402
+
+api = tournament.ApiClient(server, admin)
+teams = tournament.ensure_teams(api, seats_n)
+map_id = None
+if map_file:
+    mp = Path(map_file)
+    if not mp.is_absolute():
+        mp = (Path.cwd() / mp).resolve()
+    map_id = tournament.upload_map_file(api, mp)
+
+out_path.write_text(json.dumps({
+    "teams": [{"id": tid, "name": nm, "key": key} for tid, nm, key in teams],
+    "mapId": map_id,
+}), encoding="utf-8")
+PY
+
+TEAM_IDS_JSON=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps([t['id'] for t in d['teams']]))" "$TEAM_INFO_FILE")
+MAP_ID_JSON=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print('null' if d['mapId'] is None else d['mapId'])" "$TEAM_INFO_FILE")
+mapfile -t NAMES < <(python3 -c "import json,sys; [print(t['name']) for t in json.load(open(sys.argv[1]))['teams']]" "$TEAM_INFO_FILE")
+mapfile -t KEYS  < <(python3 -c "import json,sys; [print(t['key'])  for t in json.load(open(sys.argv[1]))['teams']]" "$TEAM_INFO_FILE")
+
 H="X-Admin-Secret: $ADMIN"
-BODY=$(printf '{"name":"spicebot-%s","tickIntervalMs":%s,"playingTicks":%s,"auctionRoundDurationSeconds":%s,"startingBalance":%s,"participatingTeamIds":[1,2,3,4,5,7,8,9],"mapId":null}' "$LABEL" "$TICK_MS" "$TICKS" "$AUCTION_SEC" "$BALANCE")
+BODY=$(printf '{"name":"spicebot-%s","tickIntervalMs":%s,"playingTicks":%s,"auctionRoundDurationSeconds":%s,"startingBalance":%s,"participatingTeamIds":%s,"mapId":%s}' "$LABEL" "$TICK_MS" "$TICKS" "$AUCTION_SEC" "$BALANCE" "$TEAM_IDS_JSON" "$MAP_ID_JSON")
 RESP=$(curl -s -X POST "$SERVER/admin/game/init" -H "$H" -H 'Content-Type: application/json' -d "$BODY")
 GID=$(echo "$RESP" | python3 -c "import json,sys;print(json.load(sys.stdin).get('gameId',''))" 2>/dev/null || true)
 if [ -z "$GID" ]; then echo "Could not create the game. Server said: $RESP"; exit 1; fi
 curl -sf -X POST "$SERVER/admin/game/$GID/publish" -H "$H" >/dev/null
-echo "Game $GID: $TICKS ticks x ${TICK_MS}ms, auction rounds ${AUCTION_SEC}s"
+echo "Game $GID: $SEATS_COUNT seats, $TICKS ticks x ${TICK_MS}ms, auction rounds ${AUCTION_SEC}s, mapId=$MAP_ID_JSON"
 
 PIDS=()
 for i in "${!SEATS[@]}"; do
   st=${SEATS[$i]}
   log="logs/$LABEL/seat$i-$(basename "$st").log"
-  if [ "$st" = naive ]; then
-    bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy naive > "$log" 2>&1 &
+  if [ "$st" = "playbot" ] || [ "$st" = "playbot-fixed" ]; then
+    PLAYBOT_DUR=$(( TICKS / 10 ))
+    [ "$PLAYBOT_DUR" -lt 2 ] && PLAYBOT_DUR=2
+    [ "$PLAYBOT_DUR" -gt 20 ] && PLAYBOT_DUR=20
+    bin/playbot-fixed --server "$SERVER" --api-key "${KEYS[$i]}" --contract-dur "$PLAYBOT_DUR" > "$log" 2>&1 &
+  elif [ "$st" = naive ]; then
+    NAIVE_DUR=$(( TICKS / 10 ))
+    [ "$NAIVE_DUR" -lt 2 ] && NAIVE_DUR=2
+    [ "$NAIVE_DUR" -gt 20 ] && NAIVE_DUR=20
+    bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy naive --contract-dur "$NAIVE_DUR" > "$log" 2>&1 &
   elif [[ "$st" =~ ^(shark|sniper|hoarder|warrior)$ ]]; then
     # shellcheck disable=SC2086
     bin/spicebot --server "$SERVER" --api-key "${KEYS[$i]}" --strategy C --persona "$st" --playing-ticks "$TICKS" $EXTRA_ARGS > "$log" 2>&1 &
@@ -72,22 +140,23 @@ for i in "${!SEATS[@]}"; do
   fi
   PIDS+=($!)
 done
-trap 'kill "${PIDS[@]}" 2>/dev/null || true' INT TERM
+trap 'kill "${PIDS[@]}" 2>/dev/null || true; rm -f "$TEAM_INFO_FILE"' INT TERM EXIT
 
-sleep 5
+if [ "$SEATS_COUNT" -gt 8 ]; then sleep 8; else sleep 5; fi
 curl -sf -X POST "$SERVER/admin/game/$GID/start-auction" -H "$H" >/dev/null
 echo "Auction started. Waiting for the game to finish (Ctrl+C stops the bots)..."
 wait "${PIDS[@]}" || true
 
 curl -sf "$SERVER/leaderboard" -H "X-Api-Key: ${KEYS[0]}" > "logs/$LABEL/leaderboard.json"
-python3 - "logs/$LABEL/leaderboard.json" "${SEATS[@]}" <<'PY'
+python3 - "logs/$LABEL/leaderboard.json" "$TEAM_INFO_FILE" "${SEATS[@]}" <<'PY'
 import json, sys
-lb = json.load(open(sys.argv[1])); seats = sys.argv[2:]
-names = ["Team Alpha","Team Beta","Team Gamma","Team Delta","Team Epsilon","Team Zeta","Team Eta","Team Theta"]
-seat = dict(zip(names, seats))
+lb = json.load(open(sys.argv[1]))
+teams = json.load(open(sys.argv[2]))["teams"]
+seats = sys.argv[3:]
+seat = {t["name"]: seats[i] for i, t in enumerate(teams) if i < len(seats)}
 rows = lb if isinstance(lb, list) else lb.get("entries", lb.get("leaderboard", []))
 print("\nLeaderboard")
-for e in rows:
-    print(f"  {e['teamName']:14s} {seat.get(e['teamName'],'?'):6s} {e['score']:>10}")
+for rank, e in enumerate(rows, start=1):
+    print(f"  #{rank:2d} {e['teamName']:14s} {seat.get(e['teamName'],'?'):20s} {e['score']:>10}")
 PY
 echo "Logs: logs/$LABEL/"

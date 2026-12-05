@@ -160,6 +160,66 @@ class TestTournamentLineupAndHelpers(unittest.TestCase):
         self.assertGreater(max(prices) - min(prices), 8)
         self.assertGreater(max(caps) - min(caps), 300)
 
+    def test_parse_lineup_20_seats_and_repeat_syntax(self) -> None:
+        lineup_str = (
+            "spicebot:params=/tmp/best.json,"
+            "spicebot:C*4,"
+            "spicebot:persona=shark*3,"
+            "spicebot:persona=sniper*3,"
+            "spicebot:persona=hoarder*2,"
+            "spicebot:persona=warrior*2,"
+            "naive*2,"
+            "playbot*3"
+        )
+        specs = tournament.parse_lineup(lineup_str, expected_seats=20)
+        self.assertEqual(len(specs), 20)
+        self.assertEqual(specs[0].params_path, "/tmp/best.json")
+        self.assertEqual(sum(1 for s in specs if s.label == "spicebot:C"), 4)
+        self.assertEqual(sum(1 for s in specs if s.persona == "shark"), 3)
+        self.assertEqual(sum(1 for s in specs if s.persona == "sniper"), 3)
+        self.assertEqual(sum(1 for s in specs if s.persona == "hoarder"), 2)
+        self.assertEqual(sum(1 for s in specs if s.persona == "warrior"), 2)
+        self.assertEqual(sum(1 for s in specs if s.bot_type == "spicebot" and s.strategy == "naive"), 2)
+        self.assertEqual(sum(1 for s in specs if s.bot_type == "playbot"), 3)
+
+    def test_ensure_teams_creates_extra_houses_up_to_20(self) -> None:
+        class FakeApi:
+            base_url = "http://localhost:9999"
+            port = 9999
+
+            def __init__(self) -> None:
+                self.teams = [
+                    {"id": i + 1, "name": name}
+                    for i, (name, _) in enumerate(tournament.README_TEAMS)
+                ]
+                self.teams.append({"id": 99, "name": "Spectator"})
+                self.created_batches: list[list[str]] = []
+
+            def request(self, method: str, path: str, *, body=None, admin: bool = False, api_key=None, timeout=15.0):
+                if method == "GET" and path == "/admin/teams":
+                    return 200, list(self.teams)
+                if method == "POST" and path == "/admin/teams/named-bulk":
+                    names = list(body["names"])
+                    self.created_batches.append(names)
+                    out = []
+                    for nm in names:
+                        tid = 100 + len(self.teams)
+                        self.teams.append({"id": tid, "name": nm})
+                        out.append({"id": tid, "name": nm, "apiKey": f"key-{nm}"})
+                    return 201, out
+                raise AssertionError(f"unexpected {method} {path}")
+
+        api = FakeApi()
+        with tempfile.TemporaryDirectory() as td:
+            resolved = tournament.ensure_teams(api, 20, key_cache_path=Path(td) / "keys.json")
+            self.assertEqual(len(resolved), 20)
+            self.assertEqual(len(api.created_batches), 1)
+            self.assertEqual(len(api.created_batches[0]), 12)
+            # Every team has a unique id, name, and non-empty api key
+            self.assertEqual(len({t[0] for t in resolved}), 20)
+            self.assertEqual(len({t[1] for t in resolved}), 20)
+            self.assertTrue(all(t[2] for t in resolved))
+
 
 class TestTuneLogic(unittest.TestCase):
     def setUp(self) -> None:
@@ -291,6 +351,74 @@ class TestTuneLogic(unittest.TestCase):
             )
             self.assertGreaterEqual(len(eval_calls), calls_after_run1 + 2)
             self.assertEqual(len(res3["league"]), 3)
+
+    def test_tune_20_seats_mixes_and_seed_params(self) -> None:
+        cand = tune.SeatPlan("spicebot", "C", "cand:p1_c000", candidate_id="p1_c000")
+        p1 = tune.phase1_mixes(cand, seats=20)
+        self.assertEqual(len(p1), 4)
+        for name, seats in p1:
+            self.assertEqual(len(seats), 20, f"{name} must have 20 seats")
+            self.assertEqual(seats[0].candidate_id, "p1_c000")
+        # Sparring mix must include playbot-fixed, all 4 personas, naive, and spicebot copies
+        sparring_labels = {s.label for s in dict(p1)["mix_b_sparring"]}
+        for req in (
+            "playbot-fixed",
+            "spicebot:persona=shark",
+            "spicebot:persona=sniper",
+            "spicebot:persona=hoarder",
+            "spicebot:persona=warrior",
+            "spicebot:naive",
+            "spicebot:C",
+        ):
+            self.assertIn(req, sparring_labels, f"mix_b_sparring missing {req}")
+
+        champs = [tune.SeatPlan("spicebot", "C", f"cand:c{i}", candidate_id=f"c{i}") for i in range(3)]
+        lm = tune.league_mixes(cand, champs, seats=20)
+        self.assertEqual(len(lm), 2)
+        for name, seats in lm:
+            self.assertEqual(len(seats), 20, f"{name} must have 20 seats")
+
+        fm = tune.final_mixes(cand, 3, seats=20)
+        self.assertEqual(len(fm), 3)
+        for name, seats in fm:
+            self.assertEqual(len(seats), 20, f"{name} must have 20 seats")
+
+        # Verify run_tuning with seats=20 and seed_params runs cleanly
+        seed_p = {"BidStep": 0.20, "Undercut": 0.10, "ValueCap": 0.70, "CashForStock": 0.50}
+        seen_seat_counts: list[int] = []
+
+        def fake_runner_20(job: tune.GameJob) -> list[dict]:
+            seen_seat_counts.append(len(job.seat_specs))
+            return [
+                {
+                    "seat_index": i,
+                    "candidate_id": s.candidate_id,
+                    "bot_label": s.label,
+                    "rank": i + 1,
+                    "score": 500000 - i * 10000,
+                    "classification": "",
+                }
+                for i, s in enumerate(job.seat_specs)
+            ]
+
+        with tempfile.TemporaryDirectory() as td:
+            res = tune.run_tuning(
+                space=self.space,
+                out_dir=Path(td) / "run20",
+                phase1_budget_games=8,
+                total_budget_games=10,
+                final_games_per_champ=1,
+                seed=11,
+                seats=20,
+                seed_params_list=[seed_p],
+                game_runner=fake_runner_20,
+                max_workers=1,
+            )
+            self.assertTrue(seen_seat_counts and all(c == 20 for c in seen_seat_counts))
+            # Seed params must appear as p1_c000
+            p0 = json.loads((Path(td) / "run20" / "candidates" / "p1_c000.json").read_text(encoding="utf-8"))
+            self.assertAlmostEqual(p0["BidStep"], 0.20)
+            self.assertEqual(len(res["league"]), 2)
 
 
 class TestAnalyze(unittest.TestCase):
