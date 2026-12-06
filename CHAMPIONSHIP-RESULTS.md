@@ -128,7 +128,7 @@ three 11 times against seven for the hybrid and had a higher median score
 (2,753,114 versus 2,199,206). The fresh layout supplied the strongest reason
 to favor Anca for the competition.
 
-**Selected preset** — from `spicebot/`, launch with
-`--params params/anca-championship.json`. The hybrid remains available as
+**Selected preset** — `scripts/compete.sh` loads
+`params/anca-championship.json` by default. The hybrid remains available as
 `params/claudiu-final.json`. This decision supersedes the five-game selection
 above. Raw scores and logs are under `tools/results/final-selection/`.
