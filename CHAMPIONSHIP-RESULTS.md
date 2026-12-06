@@ -108,3 +108,27 @@ The hybrid ran Anca's 70e0c2c strategy with one addition. Its preset sets SupCon
 Keep the hybrid in claudiu-final.json. It won three games outright and averaged rank 1.80 against 2.80 for the control. This follow-up used one game per scenario with fixed starting seats for both finalists. The result is provisional, especially on capacity-constrained maps. Use anca-championship.json to select the championship winner's original behavior. The Go option defaults to zero.
 
 To launch the hybrid through the competition script, pass --params params/claudiu-final.json from spicebot/. The existing competition.json is unchanged. Raw validation data is under tools/results/hybrid-validation.
+
+## Final selection after 12 paired games
+
+Each scenario ran four 20-seat games at 500 ticks. Within each pair, the two
+finalists swapped seats and all other seats kept the same bot. Crosswind
+Terraces used the same 40 stores and suppliers as comp40, regrouped into ten
+overlapping districts with different populations.
+
+| Scenario | Anca ahead | Hybrid ahead | Anca mean rank | Hybrid mean rank |
+| --- | ---: | ---: | ---: | ---: |
+| Tight Basin | 2 | 2 | 1.50 | 2.25 |
+| Mixed opponents on comp40 | 2 | 2 | 2.25 | 2.75 |
+| Crosswind Terraces | 3 | 1 | 2.50 | 4.50 |
+| Overall | 7 | 5 | 2.08 | 3.17 |
+
+Both won four games outright and had zero collapses. Anca finished in the top
+three 11 times against seven for the hybrid and had a higher median score
+(2,753,114 versus 2,199,206). The fresh layout supplied the strongest reason
+to favor Anca for the competition.
+
+**Selected preset** — from `spicebot/`, launch with
+`--params params/anca-championship.json`. The hybrid remains available as
+`params/claudiu-final.json`. This decision supersedes the five-game selection
+above. Raw scores and logs are under `tools/results/final-selection/`.
