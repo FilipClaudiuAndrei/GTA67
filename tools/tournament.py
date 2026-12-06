@@ -69,6 +69,7 @@ class BotSpec:
     persona: str = ""  # e.g. "shark", "sniper", "hoarder", "warrior"
     params_path: str = ""  # path to Params JSON file
     candidate_id: str = ""  # optional tag used by tools/tune.py
+    executable: Path | None = None  # prebuilt Spicebot from another checkout
 
 
 @dataclass(frozen=True)
@@ -907,7 +908,10 @@ def parse_bot_token(token: str) -> BotSpec:
     )
 
 
-def parse_lineup(lineup_str: str, expected_seats: int | None = None) -> list[BotSpec]:
+def parse_lineup(
+    lineup_str: str, expected_seats: int | None = None,
+    external: dict[str, BotSpec] | None = None,
+) -> list[BotSpec]:
     """Parse a comma-separated bot lineup (supports optional `*N` repeat suffix, e.g. `playbot*3`)."""
     raw_items = [s.strip() for s in lineup_str.split(",") if s.strip()]
     specs: list[BotSpec] = []
@@ -917,10 +921,10 @@ def parse_lineup(lineup_str: str, expected_seats: int | None = None) -> list[Bot
             tok, rep = m.group(1).strip(), int(m.group(2))
             if rep < 1:
                 raise ValueError(f"Repeat count must be >= 1 in '{item}'")
-            spec = parse_bot_token(tok)
-            specs.extend([spec] * rep)
         else:
-            specs.append(parse_bot_token(item))
+            tok, rep = item, 1
+        spec = (external or {}).get(tok)
+        specs.extend([spec if spec is not None else parse_bot_token(tok)] * rep)
     if expected_seats is not None:
         if len(specs) != expected_seats:
             raise ValueError(f"--lineup must specify exactly {expected_seats} bots, got {len(specs)}: {raw_items}")
@@ -965,7 +969,21 @@ def build_matchups(args: argparse.Namespace, repo_root: Path | None = None) -> l
     seats = getattr(args, "seats", 8)
     preset = getattr(args, "preset", "")
     if args.lineup:
-        specs = parse_lineup(args.lineup)
+        external = {}
+        for label, executable, preset_path in getattr(args, "external_spicebot", []):
+            binary = Path(executable).resolve()
+            preset_file = Path(preset_path).resolve()
+            if not label.isidentifier() or f"@{label}" in external:
+                raise ValueError(f"Invalid or duplicate external bot label: {label}")
+            if not binary.is_file() or not preset_file.is_file():
+                raise ValueError(f"Missing executable or preset for {label}")
+            if not detect_spicebot_flags(binary).has_params:
+                raise ValueError(f"{label} must support --params")
+            external[f"@{label}"] = BotSpec(
+                "spicebot", "C", label, params_path=str(preset_file),
+                candidate_id=label, executable=binary,
+            )
+        specs = parse_lineup(args.lineup, external=external)
         return [("lineup", specs)]
     if preset == "sparring20":
         return [("sparring20", preset_sparring20())]
@@ -1070,6 +1088,9 @@ def build_bot_command(
         return cmd
 
     if seat.spec.bot_type == "spicebot":
+        if seat.spec.executable is not None:
+            spicebot_bin = seat.spec.executable
+            spicebot_caps = SpicebotCapabilities(has_params=True)
         assert spicebot_bin is not None
         caps = spicebot_caps or SpicebotCapabilities(has_persona=True, has_params=True, has_memory=True)
         cmd = [
@@ -1222,6 +1243,8 @@ SCORES_HEADER = [
     "classification",
     "ticks_logged",
     "duration_s",
+    "bot_label",
+    "candidate_id",
 ]
 
 TICKS_HEADER = [
@@ -1484,6 +1507,8 @@ def run_single_game(
                     rec["classification"],
                     rec["ticks_logged"],
                     rec["duration_s"],
+                    rec["bot_label"],
+                    rec["candidate_id"],
                 ]
             )
 
@@ -1615,10 +1640,16 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--playbot-dir", default="playbot-fixed", help="Sparring bot dir relative to repo root")
     p.add_argument("--spicebot-dir", default="spicebot", help="Our bot dir relative to repo root")
+    p.add_argument(
+        "--external-spicebot", nargs=3, action="append", default=[],
+        metavar=("LABEL", "BINARY", "PRESET"),
+        help="Register a prebuilt Spicebot for @LABEL seats in --lineup",
+    )
     p.add_argument("--playbot-args", default="", help="Extra CLI flags passed to playbot-fixed")
     p.add_argument("--spicebot-args", default="", help="Extra CLI flags passed to spicebot")
     p.add_argument("--out-dir", default="tools/results", help="Base output directory for CSVs and logs")
     p.add_argument("--run-id", default="", help="Optional run identifier (default: timestamp)")
+    p.add_argument("--game-numbers", type=int, nargs="+", help="Run selected game numbers for one lineup")
     p.add_argument(
         "--skip-store-detail",
         action="store_true",
@@ -1722,6 +1753,10 @@ def main() -> int:
                     stores_writer.writerow(STORES_HEADER)
 
                 tasks = build_game_schedule(matchups, args.games, rotate=not args.no_rotate)
+                if args.game_numbers:
+                    if len(matchups) != 1 or not set(args.game_numbers) <= set(range(1, args.games + 1)):
+                        raise ValueError("--game-numbers requires one lineup and numbers within --games")
+                    tasks = [task for task in tasks if task[0] in args.game_numbers]
 
                 def _worker(task: tuple[int, str, list[BotSpec]]) -> list[dict[str, Any]]:
                     g_idx, m_label, rotated = task

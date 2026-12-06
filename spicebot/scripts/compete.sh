@@ -9,7 +9,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 SERVER=""
 API_KEY=""
-PARAMS_FILE=""
+PARAMS_FILE="$ROOT_DIR/params/anca-championship.json"
 MEMORY_FILE=""
 STRATEGY="C"
 EXTRA_ARGS=()
@@ -21,7 +21,7 @@ Usage: scripts/compete.sh --server URL --api-key KEY [--params FILE] [--memory F
 Options:
   --server URL      Game server base URL (required)
   --api-key KEY     Team API key (required)
-  --params FILE     Optional tuned params JSON file
+  --params FILE     Override the default params/anca-championship.json
   --memory FILE     Optional cross-game opponent memory JSON file
   --strategy STR    Bot strategy A, B, or C (default: C)
   -h, --help        Show this help message

@@ -98,14 +98,15 @@ type Params struct {
 	SupPremiumMax      float64 // upper bound for the adapted premium (0 = 0.5)
 
 	// Pricing (Ana)
-	PrcDamped          bool
-	PrcScaleUndercut   bool
-	PrcSolo            bool
-	PrcRivalSheet      bool
-	PrcNoiseRatio      float64 // minimum relative rating movement
-	PrcStepScale       float64
-	PrcHighRatingRatio float64 // fraction of maximum rating
-	PrcLateFraction    float64 // remaining fraction at which downward reactions stop
+	PrcDamped            bool
+	PrcScaleUndercut     bool
+	PrcSolo              bool
+	PrcRivalSheet        bool
+	PrcNoiseRatio        float64 // minimum relative rating movement
+	PrcStepScale         float64
+	PrcHighRatingRatio   float64 // fraction of maximum rating
+	PrcLateFraction      float64 // remaining fraction at which downward reactions stop
+	SupContestedDuration float64 // fraction of normal duration to prepay at contested suppliers (0 = off)
 }
 
 // Default returns the original spicebot constants.
@@ -185,6 +186,7 @@ func clampLoadedParams(path string, p *Params) {
 	clampF("SupRushThreshold", &p.SupRushThreshold, 0, 1, def.SupRushThreshold)
 	clampF("SupRushPremium", &p.SupRushPremium, 0, 1, def.SupRushPremium)
 	clampF("SupQuietDuration", &p.SupQuietDuration, 0, 1, def.SupQuietDuration)
+	clampF("SupContestedDuration", &p.SupContestedDuration, 0, 1, def.SupContestedDuration)
 	clampF("SupOverflowCancel", &p.SupOverflowCancel, 0, 1, def.SupOverflowCancel)
 	p.SupStuckMemory = max(0, p.SupStuckMemory)
 	p.SupStuckAfter = max(0, p.SupStuckAfter)
