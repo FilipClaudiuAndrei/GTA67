@@ -1,4 +1,55 @@
-# The Spice Rush — Hackathon Game Server
+# Spicebot for The Spice Rush
+
+Spicebot is our team's Go bot for the SAP hackathon trading game *The Spice Rush*. Each team starts with cash, bids for stores in a timed auction, then buys spice from shared suppliers and sells it to customers. The bot reads the map and auction settings at runtime. We tested it in 20-team games with 40 stores and 500 trading ticks.
+
+Winning a store creates an opportunity to earn money. The store itself contributes nothing to the final score. What counts is the cash left at the end, the value of remaining inventory, and refunds on unfinished contracts. That trade-off shapes all three parts of our strategy.
+
+## Run our competition bot
+
+With Go and Bash installed, run the following from the repository root before the organizer starts the auction. Replace the two placeholders with the server URL and team key supplied for your team.
+
+```bash
+cd spicebot
+bash scripts/compete.sh --server "<server URL>" --api-key "<team key>" --memory comp-memory/memory.json
+```
+
+The launcher builds the bot when needed and loads [Anca's championship preset](spicebot/params/anca-championship.json) automatically. Start with a fresh memory folder for the first official game and reuse that path for the remaining rounds so the bot can carry forward what it learned about rivals and auction prices. The [competition runbook](spicebot/COMPETE.md) covers restart behavior and logs. For practice on your own machine, see [local server setup](#1-start-the-server-local) and the [game setup order](#running-order-important) below.
+
+## How Spicebot plays
+
+| Decision | What the bot does |
+| --- | --- |
+| Which stores to bid on | Estimates the value of each store from its customer zones, accounts for competition and the stores still available, and limits each bid so a win leaves cash for the first deliveries. |
+| How much spice to order | Forecasts demand using stock on hand and expected deliveries. It shares a spending budget across stores, splits orders across suppliers when space is available, and accounts for queues and supplier premiums when choosing where to buy. |
+| What price to charge | Adjusts prices for local demand, competing stores and available inventory. A store with little stock can raise its price to ration supply. A store alone in its zone has less reason to undercut. |
+
+The implementation is split into [auction](spicebot/internal/strategy/auction.go), [supply](spicebot/internal/strategy/supply.go), and [pricing](spicebot/internal/strategy/pricing.go). JSON files in [spicebot/params](spicebot/params/) let us compare strategies with the same game engine.
+
+## How we chose the final bot
+
+We ran local tournaments against other versions of Spicebot, the organizers' reference bot, and four practice opponents. The shark bids aggressively, the sniper bids late, the hoarder ties up supply with large orders, and the warrior sells close to cost. Each exposes a different way a strategy can fail.
+
+| Local experiment | What we learned |
+| --- | --- |
+| 35-game championship across five scenarios | Anca's bot finished ahead of Claudiu's supply candidate in 27 games. It won 12 games outright and placed in the top three 24 times. |
+| Five-game hybrid trial | Adding Claudiu's shorter contracts at contested suppliers to Anca's bot produced three wins. With only one game per scenario, we ran a second comparison. |
+| 12-game follow-up with starting seats swapped in pairs | Both versions won four games outright. Anca's preset made the top three 11 times against seven for the hybrid and finished ahead in three of four games on a fresh district layout. We selected it for competition. |
+
+The experimental hybrid remains available as [claudiu-final.json](spicebot/params/claudiu-final.json). The [championship report](CHAMPIONSHIP-RESULTS.md) records the rankings and selection decision. The [experiment log](LOOP-LOG.md) covers earlier changes, including ideas we tested and dropped.
+
+## Development and testing
+
+From the repository root, run the Go checks with:
+
+```bash
+cd spicebot
+go vet ./...
+go test -race ./...
+```
+
+[AGENTS.md](AGENTS.md) explains the repository layout and team conventions. The [tournament guide](tools/CHAMPIONSHIP.md) covers building finalists and running local championships. The [game manual](docs/GAME_MANUAL.md) explains the rules, scoring and API behavior.
+
+## Hackathon game server and API reference
 
 **Read the [Game Manual](docs/GAME_MANUAL.md) first** to understand the rules and phases before setting up the server or bot.
 
